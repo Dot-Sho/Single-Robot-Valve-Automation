@@ -1,0 +1,31 @@
+2026-04-01 20:02:24 - libs.auxiliary - INFO: create folder eye_hand_data/data20260401
+2026-04-01 20:02:24 - libs.auxiliary - INFO: command:['ping', '-c', '1', '192.168.1.18']
+2026-04-01 20:05:44 - libs.auxiliary - INFO: create folder eye_hand_data/data20260401
+2026-04-01 20:05:44 - libs.auxiliary - INFO: command:['ping', '-c', '1', '192.168.1.18']
+2026-04-01 20:10:04 - __main__ - INFO: 读 eye_hand_data/data20260401/1.jpg
+2026-04-01 20:10:04 - __main__ - INFO: 读 eye_hand_data/data20260401/2.jpg
+2026-04-01 20:10:04 - __main__ - INFO: 读 eye_hand_data/data20260401/3.jpg
+2026-04-01 20:10:04 - __main__ - INFO: 读 eye_hand_data/data20260401/4.jpg
+2026-04-01 20:10:04 - __main__ - INFO: 读 eye_hand_data/data20260401/5.jpg
+2026-04-01 20:10:04 - __main__ - INFO: 读 eye_hand_data/data20260401/6.jpg
+2026-04-01 20:10:04 - __main__ - INFO: 读 eye_hand_data/data20260401/7.jpg
+2026-04-01 20:10:04 - __main__ - INFO: 读 eye_hand_data/data20260401/8.jpg
+2026-04-01 20:10:04 - __main__ - INFO: 读 eye_hand_data/data20260401/9.jpg
+2026-04-01 20:10:04 - __main__ - INFO: 读 eye_hand_data/data20260401/10.jpg
+2026-04-01 20:10:04 - __main__ - INFO: 读 eye_hand_data/data20260401/11.jpg
+2026-04-01 20:10:04 - __main__ - INFO: 读 eye_hand_data/data20260401/12.jpg
+2026-04-01 20:10:04 - __main__ - INFO: 读 eye_hand_data/data20260401/13.jpg
+2026-04-01 20:10:04 - __main__ - INFO: 读 eye_hand_data/data20260401/14.jpg
+2026-04-01 20:10:04 - __main__ - INFO: 读 eye_hand_data/data20260401/15.jpg
+2026-04-01 20:10:04 - __main__ - INFO: 读 eye_hand_data/data20260401/16.jpg
+2026-04-01 20:10:04 - __main__ - INFO: 读 eye_hand_data/data20260401/17.jpg
+2026-04-01 20:10:04 - __main__ - INFO: 旋转矩阵是:
+ [[-0.0106993  -0.99978037 -0.01802042]
+ [ 0.99994178 -0.0106723  -0.00159389]
+ [ 0.00140122 -0.01803642  0.99983635]]
+2026-04-01 20:10:04 - __main__ - INFO: 平移向量是:
+ [[ 0.09300458]
+ [-0.01020308]
+ [ 0.03546184]]
+2026-04-01 20:10:04 - __main__ - INFO: 四元数是：
+ [-0.00584487 -0.00690386  0.71084596  0.70328955]

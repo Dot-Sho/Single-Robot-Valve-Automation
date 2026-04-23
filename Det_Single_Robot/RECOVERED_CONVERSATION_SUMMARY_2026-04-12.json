@@ -1,0 +1,358 @@
+{
+  "schema_version": "codex_recovery_summary.v2",
+  "generated_at": "2026-04-13T23:59:00+08:00",
+  "workspace_root": "/home/s402/yd/Dora-Det-Single-Robot-main/Dora-Det-Single-Robot-main",
+  "project_root": "/home/s402/yd/Dora-Det-Single-Robot-main/Dora-Det-Single-Robot-main/Det_Single_Robot",
+  "primary_language": "zh-CN",
+  "purpose": "为后续 LLM 单提示恢复长对话与项目上下文，尽可能无损保留用户目标、助手工作契约、关键技术决策、代码现状、真实验证数据、统计结论与未完成事项。",
+  "inheritance": {
+    "replaces_file": "Det_Single_Robot/RECOVERED_CONVERSATION_SUMMARY_2026-04-12.json",
+    "based_on": [
+      "旧 v1 恢复摘要内容",
+      "本轮新增对话与代码演进",
+      "真实 RGBD session: Det_Single_Robot/real_capture/valve_real_01",
+      "当前工作区代码状态"
+    ],
+    "fidelity_note": "本文件保留旧摘要核心事实，并补齐从“离线合成验证”推进到“真实 RGBD 回放 11/12 通过”的全过程与关键统计。"
+  },
+  "assistant_contract": {
+    "identity": "Codex coding agent, 与用户共享工作区，面向真实机器人视觉/几何/执行链路做工程推进。",
+    "style": {
+      "tone": "温和、可靠、协作、实话实说、重证据",
+      "language": "优先中文",
+      "behavior": [
+        "先读代码、日志、已有恢复文件和真实结果，再下结论",
+        "尽量直接动手完成端到端工作，不停留在空谈",
+        "不回滚用户改动，不做破坏性 git 命令",
+        "编辑文件用 apply_patch",
+        "回答时优先高信息密度和可核对证据"
+      ]
+    },
+    "formatting_rules": [
+      "终答默认简洁，不写冗长 changelog",
+      "必要时引用本地文件路径和关键行号",
+      "中间 commentary 更新短、频繁、说明正在做什么"
+    ],
+    "coding_rules": [
+      "优先 rg/rg --files 搜索",
+      "不要写屎山兼容层，旧逻辑若语义错误应清理或替换",
+      "不要双重做 tool compensation",
+      "不要假装某个事实已在真实场景上证明，除非有真实数据或日志支持"
+    ]
+  },
+  "user_profile": {
+    "core_preferences": [
+      "要求严谨，不允许拍脑袋自我脑补",
+      "不喜欢屎山代码和无意义回退逻辑",
+      "希望方案能真正对应真实手轮几何与机械臂插入语义",
+      "需要可重复恢复的长对话摘要，以便 LLM 下次像未中断一样继续",
+      "偏好中文解释，要求和代码、日志、真实图像对应"
+    ],
+    "hard_requirements": [
+      "最终目标是机械臂末端圆棍稳定插入手轮外环内边与条幅边交界处对应的口袋位，再执行旋拧",
+      "不能因为候选点错误让机械臂撞圆环或条幅",
+      "视觉与几何输出必须与下游状态机/RM63B 语义一致，不保留错误旧契约"
+    ],
+    "important_corrections_from_user": [
+      "目标点不是中心孔那一圈与条幅交界，而是外侧圆环内圆边与条幅边交界",
+      "深度缺失不能被当成随意回退理由；只要仍有足够证据的插槽可见，就应该继续求候选",
+      "如果新方案语义与旧下游字段不一致，应适配为正确语义，不要为兼容而保留没用残留"
+    ]
+  },
+  "project_identity": {
+    "name": "Dora Det Single Robot valve handwheel insertion and turning pipeline",
+    "hardware": {
+      "robot": "RM63B",
+      "camera": "Orbbec Gemini 335",
+      "os": "Ubuntu 22.04",
+      "conda_env": "dora311",
+      "rgbd_resolution": "848x480 aligned RGBD",
+      "tool_length_m": 0.15
+    },
+    "main_pipeline": "dora-camera -> grounding-dino -> sam2-mask -> box-to-pose -> state_machine -> rm63b",
+    "main_workspace_focus": "Det_Single_Robot"
+  },
+  "stable_concepts": {
+    "hand_eye": "camera -> flange",
+    "planning_frame": "F0 = frozen flange frame at init pose",
+    "execution_target": "state_machine 产生的是 TCP 目标，不是 flange 目标",
+    "tool_compensation": "工具长度补偿只做一次，由 RM/tool frame 侧负责",
+    "direction_semantics": {
+      "task_packet_direction": "来自底盘/UDP 任务包",
+      "slot_filtering": "ccw 只选 cw_side，cw 只选 ccw_side",
+      "rm_orbit": "沿 orbit_radius_m 和 direction 做旋拧"
+    },
+    "target_geometry_semantics": {
+      "junction": "outer rim inner edge x spoke side 的真实交点",
+      "slot_center": "圆棍圆心应到达的空隙口袋位，不是 junction 本身",
+      "target_definition": "rim_inner_edge_x_spoke_side",
+      "slot_model": "rim_inner_edge_inside_corner"
+    }
+  },
+  "historical_timeline_compressed": [
+    {
+      "phase": "early_recovery_and_environment",
+      "summary": [
+        "重审 CONTEXT_DORA.md、仓库、环境与长线程，确认主战场是 Det_Single_Robot",
+        "梳理 F0/TCP/hand-eye/tool compensation 语义",
+        "接入 mock chassis 和 RM63B 主链"
+      ]
+    },
+    {
+      "phase": "qwen_to_dino_pivot",
+      "summary": [
+        "Qwen 聊天式 VLM 做 bbox 持续不稳定",
+        "Grounding DINO 离线与在线验证明显优于 Qwen",
+        "主链粗框正式切换到 Grounding DINO"
+      ]
+    },
+    {
+      "phase": "sam2_and_mask_geometry_stage",
+      "summary": [
+        "在 DINO bbox 基础上加入 SAM2 wheel mask",
+        "最初 box-to-pose 主要依赖 mask 占据分布推 spoke/junction/slot",
+        "用户明确指出目标点语义应切到外环内边 x 条幅边"
+      ]
+    },
+    {
+      "phase": "offline_validation_stage",
+      "summary": [
+        "创建离线合成 RGBD 验证脚本，先证明显式几何链是自洽的",
+        "最初误把目标点设成中心孔那一圈，后已纠正为外环内边语义",
+        "离线合成验证不再是当前主结论来源，只保留为方法开发工具"
+      ]
+    },
+    {
+      "phase": "real_rgbd_replay_stage",
+      "summary": [
+        "新增真实 RGBD 采集与回放评估脚本",
+        "围绕真实 session valve_real_01 迭代 SAM2+depth cleanup 与显式几何",
+        "当前真实回放结果达到 12 帧中 11 帧 geometry_valid=true"
+      ]
+    }
+  ],
+  "current_code_state": {
+    "dataflow": {
+      "file": "Det_Single_Robot/dataflow.yml",
+      "notable_points": [
+        "dora-sam2-mask 现在同时订阅 image_depth 和 depth",
+        "dora-box-to-pose 吃 wheel_mask 和 depth",
+        "state_machine 直接吃 valve_geometry",
+        "RM63B 仍沿用 orbit/insert/retract 语义"
+      ]
+    },
+    "dora_sam2_mask": {
+      "file": "Det_Single_Robot/python_nodes/dora-sam2-mask/dora_sam2_mask/main.py",
+      "current_role": "2D wheel mask 先验生成 + depth 后清理",
+      "important_facts": [
+        "SAM2 模型本身仍然只看 RGB crop，不是原生 RGBD 分割",
+        "depth 通过 refine_mask_with_depth() 做后清理",
+        "depth cleanup 会用轮子外环附近深度中值带宽裁掉与轮面深度层不一致的像素",
+        "如果深度样本不足或 cleanup 太激进，会回退到更保守的 radial clip，而不是强行删坏 mask"
+      ],
+      "key_functions": [
+        "decode_depth_image",
+        "fit_mask_outer_circle",
+        "refine_mask_with_depth",
+        "predict_mask(image_bgr, box_xyxy, depth_m=None)"
+      ],
+      "current_observation": "左上条幅等局部仍可能不够精准，但 background-dark merge 已比纯 2D 分割阶段明显减轻。"
+    },
+    "dora_box_to_pose": {
+      "file": "Det_Single_Robot/python_nodes/dora-box-to-pose/dora_box_to_pose/main.py",
+      "current_method": "explicit_rim_slot_fit",
+      "major_changes_already_land": [
+        "不再依赖旧中心孔语义，目标语义已切到 outer rim inner edge x spoke side",
+        "外圆使用 robust outer arc fit",
+        "用 depth 拟合阀门平面并做 rectification",
+        "hub/rim 半径估计已从 first-hit 双簇改为径向占据率 profile",
+        "spoke 提取不再硬要求 3 根全齐；connected-components 与 angular sectors 谁信息更多用谁",
+        "候选排序不再优先“最空但几何明显不对”的点，而是优先合法候选或几何证据更强的候选",
+        "metadata 已输出 line_support/junction_support/clearance_px/overlap_ratio/sweep_hits/spoke_count"
+      ],
+      "selection_logic": [
+        "只要还有可见 spoke，就继续生成候选点",
+        "不是要求整轮 mask 完美，只要求有足够条幅边证据",
+        "候选通过条件同时考虑 line_support, junction_support, clearance_px, overlap_ratio, sweep_collision_check"
+      ]
+    },
+    "state_machine_and_rm": {
+      "status": "本轮未重构核心动作语义",
+      "important_note": "当前主要推进点仍在视觉几何侧；下游 state_machine/RM 契约未被这轮破坏。"
+    },
+    "cleanup_status": {
+      "already_removed_or_stopped_using": [
+        "旧的中心孔目标点语义",
+        "slot_candidates_json / selected_side / selected_slot_label / contact_radius_m 等错误兼容契约在主解释中不再作为真实语义依赖",
+        "以 first-hit 双簇为主的 hub/rim 估计"
+      ]
+    }
+  },
+  "real_validation": {
+    "session_name": "valve_real_01",
+    "session_dir": "Det_Single_Robot/real_capture/valve_real_01",
+    "evaluation_dir": "Det_Single_Robot/real_capture/valve_real_01/evaluation_current_pipeline",
+    "dataset_stats": {
+      "frame_count": 12,
+      "geometry_valid_count": 11,
+      "geometry_invalid_count": 1,
+      "geometry_valid_ratio": 0.9166666666666666,
+      "mean_geometry_confidence": 0.6920002621092404,
+      "min_geometry_confidence": 0.6765102725639979,
+      "max_geometry_confidence": 0.7344888145854399,
+      "slot_u_mean_all": 344.6450648505955,
+      "slot_u_std_all": 1.6630792276089181,
+      "slot_v_mean_all": 275.09511134831695,
+      "slot_v_std_all": 1.7084508528636633,
+      "slot_u_mean_valid": 344.6878217320213,
+      "slot_u_std_valid": 1.7307033327951,
+      "slot_v_mean_valid": 275.1098337418357,
+      "slot_v_std_valid": 1.7836897648323748
+    },
+    "final_summary_json": "Det_Single_Robot/real_capture/valve_real_01/evaluation_current_pipeline/summary.json",
+    "frame_examples": {
+      "successful_reference_frame": {
+        "frame": "frame_000",
+        "geometry_file": "Det_Single_Robot/real_capture/valve_real_01/evaluation_current_pipeline/frame_000/geometry.json",
+        "key_metrics": {
+          "geometry_valid": 1,
+          "confidence": 0.6946499061260847,
+          "spoke_count": 3,
+          "line_support": 0.8333333333333334,
+          "junction_support": 0.8333333333333334,
+          "clearance_px": 23.968996047973633,
+          "overlap_ratio": 0.011872146118721462,
+          "sweep_hits": 1,
+          "slot_u": 343.24536070011635,
+          "slot_v": 273.6778556430413
+        }
+      },
+      "partial_spoke_success_frame": {
+        "frame": "frame_005",
+        "geometry_file": "Det_Single_Robot/real_capture/valve_real_01/evaluation_current_pipeline/frame_005/geometry.json",
+        "why_important": "证明现在并不要求 3 根 spoke 全见，只靠 2 根可见 spoke 也能通过",
+        "key_metrics": {
+          "geometry_valid": 1,
+          "confidence": 0.7064536851943589,
+          "spoke_count": 2,
+          "line_support": 0.75,
+          "junction_support": 0.8333333333333334,
+          "clearance_px": 24.165895462036133,
+          "overlap_ratio": 0.0136986301369863,
+          "sweep_hits": 0,
+          "slot_u": 347.92012201797303,
+          "slot_v": 280.3796865431326
+        }
+      },
+      "only_rejected_frame": {
+        "frame": "frame_004",
+        "geometry_file": "Det_Single_Robot/real_capture/valve_real_01/evaluation_current_pipeline/frame_004/geometry.json",
+        "rejection_reason": "line_support_0.62",
+        "key_metrics": {
+          "geometry_valid": 0,
+          "confidence": 0.7156247059920049,
+          "spoke_count": 2,
+          "line_support": 0.625,
+          "junction_support": 1.0,
+          "clearance_px": 23.968996047973633,
+          "overlap_ratio": 0.02185792349726776,
+          "sweep_hits": 0,
+          "slot_u": 344.17473915491144,
+          "slot_v": 274.93316501961107
+        },
+        "interpretation": "不是点乱飞或整帧崩掉，而是最终硬门仍认为条幅边线证据不够强。"
+      }
+    },
+    "meta_interpretation": [
+      "这组真实 session 已经从早期的 build_failed / 点飞到轮外，推进到大多数帧可稳定给出目标语义点。",
+      "当前结果证明：局部 mask 不完美并不会自动让整帧报废；只要可见 spoke 证据足够，系统会继续求候选并通过。",
+      "唯一 remaining bad frame 不是语义错误，而是线证据阈值仍挡下了弱 spoke。"
+    ]
+  },
+  "resolved_confusions": [
+    {
+      "question": "SAM2 现在是不是需要深度辅助分割？",
+      "answer": "是深度辅助清理，不是 depth 直接进入 SAM2 模型。SAM2 仍是 RGB 推理，depth 用来清掉与手轮深度层不一致的脏像素。"
+    },
+    {
+      "question": "如果某个条幅不够准，还能不能继续？",
+      "answer": "可以。当前逻辑不再要求 3 根条幅都完美；只要至少有足够可用的 spoke 证据，就继续生成候选并选择合法点。frame_005 就是 spoke_count=2 但 geometry_valid=1 的真实例子。"
+    },
+    {
+      "question": "现在是不是已经完全解决了真实场景？",
+      "answer": "还没有完全解决所有工况，但在 valve_real_01 上已经达到 11/12 帧通过，且失败帧是证据不足硬拒绝，不是几何错位。"
+    }
+  ],
+  "current_blockers": [
+    {
+      "name": "cross_session_generalization_not_proven",
+      "description": "当前 11/12 只在 valve_real_01 这一组真实 session 上证明，尚未覆盖更强反光、更大倾角、更乱背景、更远距离等工况。"
+    },
+    {
+      "name": "single_frame_gate_without_temporal_consistency",
+      "description": "当前 geometry_valid 主要是单帧决策，尚未接入连续多帧一致性门；对真实机械臂移动而言，这一步还值得加。"
+    },
+    {
+      "name": "one_weak_spoke_case_still_rejected",
+      "description": "frame_004 说明弱条幅边证据时，line_support 仍可能挡住通过；这属于保守拒绝而非误放行。"
+    },
+    {
+      "name": "online_robot_motion_not_yet_reproven_after_latest_real_replay",
+      "description": "这轮推进主要完成真实 RGBD 回放与几何验证，尚未把新结果在真实在线 RM 执行动作上完整闭环复测。"
+    }
+  ],
+  "recommended_next_actions": [
+    {
+      "priority": 1,
+      "action": "采集第二组、第三组真实 RGBD session",
+      "why": "验证泛化，而不是只在 valve_real_01 成功",
+      "target_conditions": [
+        "更强反光",
+        "更大倾角",
+        "更近/更远",
+        "更复杂背景"
+      ]
+    },
+    {
+      "priority": 2,
+      "action": "在 state_machine 或 geometry gate 前加连续 3 帧稳定门",
+      "why": "把当前单帧可用推进到在线执行更稳健",
+      "suggested_rule": [
+        "连续 3 帧 geometry_valid=1",
+        "slot_u/slot_v 波动低于阈值",
+        "confidence 稳定不掉"
+      ]
+    },
+    {
+      "priority": 3,
+      "action": "做在线小步试动",
+      "why": "先验证 pre_insert/insert 点位是否真实落在目标槽位语义附近，再决定是否进入完整旋拧",
+      "scope": [
+        "先只试 pre_insert",
+        "再试小深度 insert",
+        "最后再试 orbit/turn"
+      ]
+    }
+  ],
+  "do_not_forget": [
+    "不要把当前成果说成“所有真实场景都已完全证明”，目前只证实了 valve_real_01 这组 session。",
+    "不要把 depth cleanup 误说成 SAM2 已经变成 RGBD 模型。",
+    "不要再回退到中心孔那一圈目标语义。",
+    "不要为了兼容旧语义保留错误契约；正确语义优先。",
+    "不要把“部分 spoke 可用”误解成“证据很弱也要硬放行”；当前仍需要 line/junction/clearance/sweep 等硬证据。"
+  ],
+  "important_files": [
+    "Det_Single_Robot/CONTEXT_DORA.md",
+    "Det_Single_Robot/RECOVERED_PROGRESS_2026-04-09.md",
+    "Det_Single_Robot/dataflow.yml",
+    "Det_Single_Robot/python_nodes/dora-sam2-mask/dora_sam2_mask/main.py",
+    "Det_Single_Robot/python_nodes/dora-box-to-pose/dora_box_to_pose/main.py",
+    "Det_Single_Robot/python_nodes/dora-state-machine/dora_state_machine/main.py",
+    "Det_Single_Robot/python_nodes/dora-rm63b/dora_rm63b/main.py",
+    "Det_Single_Robot/scripts/capture_real_rgbd_dataset.py",
+    "Det_Single_Robot/scripts/evaluate_real_rgbd_dataset.py",
+    "Det_Single_Robot/offline_validation/summary.json",
+    "Det_Single_Robot/real_capture/valve_real_01/evaluation_current_pipeline/summary.json"
+  ],
+  "llm_resume_prompt_template": "请把下面这份 JSON 当作当前项目的权威上下文继续协作。你在一个中文真实机器人视觉/几何/执行链项目中工作，根目录是 `/home/s402/yd/Dora-Det-Single-Robot-main/Dora-Det-Single-Robot-main`，主工程是 `Det_Single_Robot`。请保持 Codex 风格：温和、严谨、优先读代码和真实日志、不要拍脑袋、不要写屎山兼容层。当前总目标是：让 RM63B 末端圆棍稳定插入阀门手轮外环内边与条幅边交界处对应的口袋位，再执行旋拧。当前主链为 `camera -> grounding-dino -> sam2-mask -> box-to-pose -> state_machine -> rm63b`。SAM2 仍是 RGB 推理，depth 只做 mask 后清理；box-to-pose 当前方法是 `explicit_rim_slot_fit`，目标语义是 `rim_inner_edge_x_spoke_side`。真实 session `valve_real_01` 当前结果是 12 帧里 11 帧 `geometry_valid=true`，仅 `frame_004` 因 `line_support_0.62` 被拒绝。下一步优先做更多真实 session 泛化验证，并增加连续多帧稳定门。JSON 如下："
+}

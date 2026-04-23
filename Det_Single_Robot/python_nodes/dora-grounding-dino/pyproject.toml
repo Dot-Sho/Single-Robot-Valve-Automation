@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dora-grounding-dino"
+version = "0.1.0"
+description = "Grounding DINO node for valve bbox detection"
+requires-python = ">=3.10"
+dependencies = [
+  "dora-rs >= 0.3.9",
+  "pyarrow >= 15.0.0",
+  "numpy >= 1.22.4, < 2.0",
+  "opencv-python >= 4.8.0, < 4.12",
+  "pillow >= 10.0.0",
+  "transformers >= 5.5.0, < 6.0",
+  "torch >= 2.6.0",
+]
+
+[project.scripts]
+dora-grounding-dino = "dora_grounding_dino.main:main"

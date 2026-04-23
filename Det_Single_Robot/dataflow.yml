@@ -1,0 +1,151 @@
+nodes:
+  - id: dora-udp-bridge
+    build: /home/s402/anaconda3/envs/dora311/bin/python -m pip install -e python_nodes/dora-udp-bridge
+    path: dora-udp-bridge
+    outputs:
+      - task_packet
+    inputs:
+      bridge_reply: state_machine/bridge_reply
+    env:
+      UDP_LISTEN_IP: "0.0.0.0"
+      UDP_LISTEN_PORT: "9100"
+      UDP_TARGET_IP: "127.0.0.1"
+      UDP_TARGET_PORT: "9101"
+
+  - id: dora-camera
+    build: /home/s402/anaconda3/envs/dora311/bin/python -m pip install -e python_nodes/dora-camera
+    path: dora-camera
+    inputs:
+      tick: dora/timer/millis/100
+      vision_trigger: state_machine/vision_trigger
+    outputs:
+      - image_depth
+      - depth
+    env:
+      CAMERA_BACKEND: "orbbec"
+      CAMERA_ENABLE_SYNC: "1"
+      CAMERA_ALIGN_MODE: "filter"
+      CAMERA_COLOR_WIDTH: "848"
+      CAMERA_COLOR_HEIGHT: "480"
+      CAMERA_DEPTH_WIDTH: "848"
+      CAMERA_DEPTH_HEIGHT: "480"
+      CAMERA_FPS: "30"
+      CAMERA_FRAME_TIMEOUT_MS: "150"
+      CAMERA_READ_RETRIES: "4"
+      CAMERA_CAPTURE_ERROR_LOG_EVERY: "20"
+      CAMERA_SNAPSHOT_ON_TRIGGER: "1"
+      CAMERA_DEBUG_SAVE_IMAGE_ONCE: "1"
+      CAMERA_DEBUG_SAVE_IMAGE_PATH: "Det_Single_Robot/out/camera_debug/raw_image_once.png"
+
+  - id: dora-grounding-dino
+    build: /home/s402/anaconda3/envs/dora311/bin/python -m pip install -e python_nodes/dora-grounding-dino
+    path: dora-grounding-dino
+    inputs:
+      image_depth: dora-camera/image_depth
+      vision_trigger: state_machine/vision_trigger
+    outputs:
+      - bbox
+    env:
+      GROUNDING_DINO_MODEL_ID: "IDEA-Research/grounding-dino-base"
+      GROUNDING_DINO_LOCAL_FILES_ONLY: "1"
+      GROUNDING_DINO_TEXT_PROMPT: "valve handwheel . circular handwheel . metal handwheel . valve wheel ."
+      GROUNDING_DINO_BOX_THRESHOLD: "0.20"
+      GROUNDING_DINO_TEXT_THRESHOLD: "0.20"
+      GROUNDING_DINO_MIN_SCORE: "0.20"
+      GROUNDING_DINO_DEVICE: "cuda"
+      GROUNDING_DINO_REQUIRE_FRESH_IMAGE_ON_TRIGGER: "1"
+
+  - id: dora-rerun
+    build: /home/s402/anaconda3/envs/dora311/bin/python -m pip install -e python_nodes/dora-rerun
+    path: dora-rerun
+    inputs:
+      camera_image: dora-camera/image_depth
+      boxes2d: dora-grounding-dino/bbox
+      wheel_mask: dora-sam2-mask/wheel_mask
+      valve_geometry: dora-box-to-pose/valve_geometry
+
+  - id: dora-sam2-mask
+    build: /home/s402/anaconda3/envs/dora311/bin/python -m pip install -e python_nodes/dora-sam2-mask
+    path: dora-sam2-mask
+    inputs:
+      image_depth: dora-camera/image_depth
+      depth: dora-camera/depth
+      bbox: dora-grounding-dino/bbox
+    outputs:
+      - wheel_mask
+    env:
+      SAM2_CONFIG: "configs/sam2.1/sam2.1_hiera_t.yaml"
+      SAM2_DEVICE: "cuda"
+      SAM2_BBOX_MARGIN_RATIO: "0.12"
+      SAM2_MULTIMASK: "1"
+      SAM2_MASK_MIN_AREA_RATIO: "0.01"
+      VISION_DEBUG_CAPTURE_DIR: "Det_Single_Robot/out/vision_sync_probe"
+      VISION_DEBUG_CAPTURE_LIMIT: "32"
+
+  - id: dora-box-to-pose
+    build: /home/s402/anaconda3/envs/dora311/bin/python -m pip install -e python_nodes/dora-box-to-pose
+    path: dora-box-to-pose
+    inputs:
+      depth: dora-camera/depth
+      wheel_mask: dora-sam2-mask/wheel_mask
+    outputs:
+      - valve_geometry
+    env:
+      TOOL_ROD_RADIUS_M: "0.01"
+      TOOL_SLOT_CLEARANCE_M: "0.0035"
+      VALVE_MASK_MORPH_KERNEL: "3"
+      VALVE_GEOMETRY_REQUIRE_MATCHED_FRAME: "1"
+      VISION_DEBUG_CAPTURE_DIR: "Det_Single_Robot/out/vision_sync_probe"
+
+  - id: dora-rm63b
+    build: /home/s402/anaconda3/envs/dora311/bin/python -m pip install -e python_nodes/dora-rm63b
+    path: dora-rm63b
+    inputs:
+      init_joint_cmd: state_machine/init_joint_cmd
+      arm_target_pose: state_machine/arm_target_pose
+      arm_action: state_machine/arm_action
+    outputs:
+      - arm_feedback
+    env:
+      RM_ENABLE_SDK: "1"
+      RM_MOVE_SPEED_PERCENT: "12"
+      RM_ORBIT_SPEED_PERCENT: "6"
+      RM_DIRECTION_POLARITY: "1"
+      RM_STOP_POLICY: "tighten_detect"
+      RM_TARGET_TURN_DEG: "100.0"
+      RM_ORBIT_SEGMENT_DEG: "10.0"
+      RM_ORBIT_ORIENTATION_MODE: "tool_axis_roll_opt"
+      RM_ORBIT_ROLL_WINDOW_DEG: "180.0"
+      RM_ORBIT_ROLL_STEP_DEG: "15.0"
+      RM_TIGHTEN_BATCH_DEG: "180.0"
+      RM_TIGHTEN_SOFT_DELTA_SUM_MA: "900.0"
+      RM_TIGHTEN_SOFT_DELTA_MAX_MA: "650.0"
+      RM_MONITOR_LOG_PATH: "logs/rm63b_monitor.jsonl"
+      RM_USE_MANUAL_TOOL_FRAME: "1"
+      RM_TOOL_LENGTH_M: "0.15"
+      RM_CARTESIAN_CMD_FRAME: "auto"
+
+  - id: state_machine
+    build: /home/s402/anaconda3/envs/dora311/bin/python -m pip install -e python_nodes/dora-state-machine
+    path: dora-state-machine
+    inputs:
+      task_packet: dora-udp-bridge/task_packet
+      valve_geometry: dora-box-to-pose/valve_geometry
+      arm_feedback: dora-rm63b/arm_feedback
+    outputs:
+      - init_joint_cmd
+      - vision_trigger
+      - arm_target_pose
+      - arm_action
+      - bridge_reply
+    env:
+      ORBIT_STOP_POLICY: "tighten_detect"
+      ORBIT_TARGET_DEG: "180.0"
+      DEFAULT_APPROACH_RPY_RAD: "-2.685,-1.554,2.626"
+      TOOL_PRE_INSERT_DISTANCE_M: "0.02"
+      TOOL_INSERT_DEPTH_M: "0.03"
+      TOOL_RETRACT_DISTANCE_M: "0.05"
+      TOOL_RETRACT_LIFT_M: "0.0"
+      VALVE_FRONT_NORMAL_SIGN: "1.0"
+      HAND_EYE_RIGHT_R: "-0.0106993,-0.99978037,-0.01802042,0.99994178,-0.0106723,-0.00159389,0.00140122,-0.01803642,0.99983635"
+      HAND_EYE_RIGHT_T: "0.09300458,-0.01020308,0.03546184"

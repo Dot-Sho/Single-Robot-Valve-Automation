@@ -1,0 +1,77 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Build / packaging
+build/
+dist/
+*.egg-info/
+pip-wheel-metadata/
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+.codex
+
+# Logs / runtime outputs
+logs/
+*.log
+*.jsonl
+Log/
+
+# Local secrets / env files
+.env
+.env.*
+
+# Project-generated data
+*.npy
+*.npz
+*.pcd
+*.ply
+*.bag
+*.avi
+*.mp4
+*.mkv
+
+# Hand-eye capture outputs
+hand_eye_calibration_gemini335_gen72/output/
+hand_eye_calibration_gemini335_gen72/runs/
+hand_eye_calibration_gemini335_gen72/tmp/
+hand_eye_calibration_gemini335_gen72/eye_hand_data/
+hand_eye_calibration_gemini335_gen72/picture/
+
+# Orbbec local build artifacts
+pyorbbecsdk/build/
+pyorbbecsdk/build*/
+pyorbbecsdk/install/
+pyorbbecsdk/Log/
+
+# Dora / local artifacts
+Det_Single_Robot/logs/
+Det_Single_Robot/out/
+Det_Single_Robot/offline_validation/
+Det_Single_Robot/offline_validation_debug/
+Det_Single_Robot/real_capture/
+Det_Single_Robot/Pic/
+
+# Third-party nested repositories
+external/sam2/
+
+# Optional tracked test evidence
+!Det_Single_Robot/test_records/
+!Det_Single_Robot/test_records/**/*

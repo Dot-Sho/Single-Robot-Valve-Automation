@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dora-udp-bridge"
+version = "0.1.0"
+description = "UDP bridge node for chassis and arm workflow"
+requires-python = ">=3.8"
+dependencies = [
+  "dora-rs >= 0.3.9",
+  "pyarrow >= 15.0.0",
+]
+
+[project.scripts]
+dora-udp-bridge = "dora_udp_bridge.main:main"
