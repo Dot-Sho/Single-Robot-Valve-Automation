@@ -31,7 +31,6 @@ class RM63BControllerSkeleton:
         self.arm_ip = os.getenv("RM_ARM_IP", "192.168.1.18")
         self.arm_port = int(os.getenv("RM_ARM_PORT", "8080"))
         self.move_speed_percent = int(os.getenv("RM_MOVE_SPEED_PERCENT", "12"))
-        self.orbit_max_duration_s = float(os.getenv("RM_ORBIT_MAX_DURATION_S", "60.0"))
         self.orbit_control_period_s = max(0.02, float(os.getenv("RM_ORBIT_CONTROL_PERIOD_S", "0.04")))
         self.orbit_tangent_speed_deg_s = max(
             2.0, float(os.getenv("RM_ORBIT_TANGENT_SPEED_DEG_S", "26.0"))
@@ -39,10 +38,8 @@ class RM63BControllerSkeleton:
         self.orbit_joint_guard_deg = max(2.0, float(os.getenv("RM_ORBIT_JOINT_GUARD_DEG", "8.0")))
         self.orbit_max_joint_step_deg = max(0.1, float(os.getenv("RM_ORBIT_MAX_JOINT_STEP_DEG", "0.9")))
 
-        self.default_stop_policy = str(os.getenv("RM_STOP_POLICY", "tighten_detect")).lower()
-        if self.default_stop_policy not in ["fixed_turn", "tighten_detect"]:
-            self.default_stop_policy = "tighten_detect"
-        self.default_target_turn_deg = float(os.getenv("RM_TARGET_TURN_DEG", "10.0"))
+        self.default_stop_policy = "tighten_detect"
+        self.default_target_turn_deg = 180.0
         polarity_text = str(os.getenv("RM_DIRECTION_POLARITY", "1")).strip()
         self.direction_polarity = -1.0 if polarity_text in ["-1", "-1.0"] else 1.0
 
@@ -76,7 +73,7 @@ class RM63BControllerSkeleton:
             0.95, max(0.10, float(os.getenv("RM_LOAD_RELEASE_DROP_RATIO", "0.65")))
         )
         self.orbit_history_max_deg = max(4.0, float(os.getenv("RM_ORBIT_HISTORY_MAX_DEG", "20.0")))
-        self.exit_release_replay_deg = max(0.5, float(os.getenv("RM_EXIT_RELEASE_REPLAY_DEG", "3.0")))
+        self.exit_release_replay_deg = max(0.5, float(os.getenv("RM_EXIT_RELEASE_REPLAY_DEG", "7.0")))
         self.exit_recovery_enabled = str(os.getenv("RM_EXIT_RECOVERY_ENABLED", "1")).lower() in [
             "1",
             "true",
@@ -84,9 +81,6 @@ class RM63BControllerSkeleton:
         ]
         self.exit_release_min_actual_deg = max(
             0.10, float(os.getenv("RM_EXIT_RELEASE_MIN_ACTUAL_DEG", "0.80"))
-        )
-        self.exit_release_visible_ratio = min(
-            1.0, max(0.20, float(os.getenv("RM_EXIT_RELEASE_VISIBLE_RATIO", "0.67")))
         )
         self.monitor_log_path = str(os.getenv("RM_MONITOR_LOG_PATH", "")).strip()
         self.monitor_log_interval_s = 0.05
@@ -143,11 +137,15 @@ class RM63BControllerSkeleton:
         self.joint_max_deg = None
         self._prepare_log_sink()
         self._try_init_arm()
-        print(f"[rm63b] controller initialized, sdk={'on' if self.arm is not None else 'off'}")
+        print(
+            f"[rm63b] controller initialized, sdk={'on' if self.arm is not None else 'off'} "
+            f"exit_release_replay_deg={self.exit_release_replay_deg:.3f} "
+            f"orbit_history_max_deg={self.orbit_history_max_deg:.3f}"
+        )
 
-    def _orbit_total_timeout_s(self):
-        timeout_s = float(self.orbit_max_duration_s)
-        return timeout_s if timeout_s > 0.0 else None
+    def _exit_release_done_tolerance_deg(self, target_deg):
+        target_deg = max(0.0, float(target_deg))
+        return max(0.02, min(0.15, 0.0025 * target_deg))
 
     def _prepare_log_sink(self):
         if not self.monitor_log_path:
@@ -1499,92 +1497,6 @@ class RM63BControllerSkeleton:
             return 0, "movej_canfd_low_follow"
         return int(ret_canfd), f"{follow_msg}; movej_canfd failed: {ret_canfd}"
 
-    def _move_linear_tcp_offset(self, delta_xyz, action_label):
-        delta_xyz = [float(delta_xyz[0]), float(delta_xyz[1]), float(delta_xyz[2])]
-        pose_start, _, pose_msg = self._read_current_tcp_pose()
-        if pose_start is None:
-            if not self._valid_pose6(self.last_target_pose):
-                return False, f"{action_label} pose unavailable: {pose_msg}"
-            pose_start = [float(v) for v in self.last_target_pose[:6]]
-        target_pose = [float(v) for v in pose_start[:6]]
-        target_pose[0] += float(delta_xyz[0])
-        target_pose[1] += float(delta_xyz[1])
-        target_pose[2] += float(delta_xyz[2])
-        sdk_pose, cmd_frame, resolve_msg = self._logical_tcp_to_sdk_pose(target_pose)
-        if sdk_pose is None:
-            return False, f"{action_label} resolve failed: {resolve_msg}"
-
-        self.record_monitor_snapshot(
-            "before_action",
-            force=True,
-            extra={
-                "action_label": str(action_label),
-                "logical_target_pose": target_pose,
-                "sdk_target_pose": sdk_pose,
-                "cartesian_cmd_frame": str(cmd_frame),
-            },
-        )
-        if self.arm is None:
-            self.last_target_pose = [float(v) for v in target_pose[:6]]
-            self.last_target_sdk_pose = [float(v) for v in sdk_pose[:6]]
-            self.record_monitor_snapshot(
-                "after_action",
-                force=True,
-                extra={"action_label": str(action_label), "result": "ok", "mode": "mock"},
-            )
-            return True, f"{action_label} done(mock)"
-
-        try:
-            ret = self.arm.rm_movel(sdk_pose, self.move_speed_percent, 0, 0, 1)
-        except Exception as exc:
-            self.record_monitor_snapshot(
-                "after_action",
-                force=True,
-                extra={"action_label": str(action_label), "result": "exception", "message": str(exc)},
-            )
-            return False, f"{action_label} exception: {exc}"
-        if ret != 0:
-            self.record_monitor_snapshot(
-                "after_action",
-                force=True,
-                extra={"action_label": str(action_label), "result": "failed", "ret": int(ret)},
-            )
-            return False, f"{action_label} failed: {ret}"
-
-        self.last_target_pose = [float(v) for v in target_pose[:6]]
-        self.last_target_sdk_pose = [float(v) for v in sdk_pose[:6]]
-        self.record_monitor_snapshot(
-            "after_action",
-            force=True,
-            extra={
-                "action_label": str(action_label),
-                "result": "ok",
-                "logical_target_pose": target_pose,
-                "sdk_target_pose": sdk_pose,
-                "cartesian_cmd_frame": str(cmd_frame),
-            },
-        )
-        return True, f"{action_label} done"
-
-    def _build_progressive_distances(self, total_distance_m, first_step_m=0.0015, max_step_m=0.006, growth=1.45):
-        total_distance_m = max(0.0, float(total_distance_m))
-        if total_distance_m <= 1e-6:
-            return []
-
-        first_step_m = max(0.0008, float(first_step_m))
-        max_step_m = max(first_step_m, float(max_step_m))
-        growth = max(1.0, float(growth))
-
-        distances = []
-        cumulative = 0.0
-        step_m = min(total_distance_m, first_step_m)
-        while cumulative + 1e-9 < total_distance_m:
-            step_m = min(step_m, total_distance_m - cumulative)
-            cumulative += step_m
-            distances.append(float(cumulative))
-            step_m = min(max_step_m, max(0.0008, step_m * growth))
-        return distances
-
     def _sample_orbit_state(self, geometry, theta_hint):
         signals = self._read_monitor_signals()
         pose_curr, _, _ = self._read_current_tcp_pose()
@@ -1788,25 +1700,38 @@ class RM63BControllerSkeleton:
                 )
             )
         )
+        tracking_collapsed = bool(
+            total_tracking_ratio <= 0.78
+            or (
+                window_command_deg >= float(self.load_min_command_window_deg)
+                and window_actual_deg <= max(float(self.load_confirm_progress_deg), 0.45 * float(window_command_deg))
+                and window_speed_ratio <= 0.60
+            )
+        )
         startup_stall = (
             not bool(motion_primed)
-            and bool(path_ok)
             and bool(high_load)
             and bool(startup_motion_collapsed)
             and command_actual_lag_deg >= float(startup_lag_limit_deg)
         )
         running_stall = (
             bool(motion_primed)
-            and bool(path_ok)
             and bool(high_load)
             and bool(progress_collapsed)
+            and (
+                command_actual_lag_deg >= max(1.2, 0.55 * float(lag_limit_deg))
+                or bool(tracking_collapsed)
+            )
         )
         running_wall = (
             bool(motion_primed)
-            and bool(path_ok)
             and bool(high_load)
             and command_actual_lag_deg >= max(2.2, float(lag_limit_deg))
-            and window_speed_ratio <= max(float(self.load_guard_speed_ratio), 0.25)
+            and (
+                window_speed_ratio <= max(float(self.load_guard_speed_ratio), 0.55)
+                or bool(tracking_collapsed)
+                or bool(progress_collapsed)
+            )
             and (
                 bool(high_load_max)
                 or bool(high_load_sum)
@@ -1876,9 +1801,7 @@ class RM63BControllerSkeleton:
             )
         )
         tightened = bool(
-            not protected_recovery
-            and bool(path_ok)
-            and bool(confirm_load)
+            bool(confirm_load)
             and (
                 bool(immediate_wall)
                 or (
@@ -1891,10 +1814,10 @@ class RM63BControllerSkeleton:
             )
         )
 
-        if protected_recovery:
-            observer_state = "protected_recovery"
-        elif tightened:
+        if tightened:
             observer_state = "tightened_confirmed"
+        elif protected_recovery:
+            observer_state = "protected_recovery"
         elif startup_stall:
             observer_state = "startup_stall"
         elif running_wall:
@@ -1935,6 +1858,7 @@ class RM63BControllerSkeleton:
             "running_stall": bool(running_stall),
             "running_wall": bool(running_wall),
             "progress_collapsed": bool(progress_collapsed),
+            "tracking_collapsed": bool(tracking_collapsed),
             "motion_primed": bool(motion_primed),
             "tracking_good": bool(tracking_good),
             "command_actual_lag_deg": float(command_actual_lag_deg),
@@ -2074,12 +1998,10 @@ class RM63BControllerSkeleton:
         theta_est = float(theta_start)
         theta_cmd = float(theta_start)
         q_plan_seed_deg = [float(value) for value in q_start_deg]
-        t0 = time.time()
-        last_sample_t = float(t0)
+        last_sample_t = time.time()
         last_actual_progress_deg = 0.0
         command_progress_deg = 0.0
         last_commanded_speed_deg_s = float(self.orbit_tangent_speed_deg_s)
-        hard_timeout_s = self._orbit_total_timeout_s()
         observer = self._new_load_observer_state() if stop_policy == "tighten_detect" else None
         observer_meta = None
         speed_scale = 1.0
@@ -2088,17 +2010,6 @@ class RM63BControllerSkeleton:
 
         while True:
             cycle_start_t = time.time()
-            if hard_timeout_s is not None and cycle_start_t - t0 > hard_timeout_s:
-                self._safe_slow_stop()
-                self._update_last_target_from_current_pose()
-                return False, "orbit timeout", {
-                    "stop_reason": "orbit_timeout",
-                    "progress_deg": float(last_actual_progress_deg),
-                    "theta_end": float(theta_est),
-                    "command_progress_deg": float(command_progress_deg),
-                    "path_controller": "continuous_history",
-                }
-
             sample = self._sample_orbit_state(geometry, theta_est)
             signals = sample["signals"]
             theta_est = float(sample["theta_est"])
@@ -2122,6 +2033,7 @@ class RM63BControllerSkeleton:
                 logical_pose=self.last_target_pose,
             )
 
+            rm_protection_active = self._is_rm_protection(signals)
             if stop_policy == "tighten_detect":
                 observer_meta = self._update_load_observer(
                     observer,
@@ -2132,19 +2044,26 @@ class RM63BControllerSkeleton:
                     sample,
                 )
                 speed_scale = float(observer_meta.get("next_speed_scale", 1.0))
-                if bool(observer_meta.get("protected_recovery", False)):
-                    stop_settle_meta = self._capture_stop_state(min_wait_s=0.05, max_wait_s=0.25)
-                    return False, "protected recovery requested", {
-                        "stop_reason": "protected_recovery",
-                        "progress_deg": float(actual_progress_deg),
-                        "command_progress_deg": float(command_progress_deg),
-                        "theta_end": float(theta_est),
-                        "theta_speed_deg_s": float(actual_speed_deg_s),
-                        "theta_speed_ratio": float(observer_meta.get("theta_speed_ratio", speed_ratio)),
-                        "path_controller": "continuous_history",
-                        **observer_meta,
-                        **stop_settle_meta,
-                    }
+                rm_protection_active = bool(rm_protection_active or observer_meta.get("protected_recovery", False))
+
+            if bool(rm_protection_active):
+                self._safe_slow_stop()
+                self._clear_rm_motion_errors()
+                self._update_last_target_from_current_pose()
+                return False, "orbit hard fault", {
+                    "stop_reason": "orbit_hard_fault",
+                    "progress_deg": float(actual_progress_deg),
+                    "command_progress_deg": float(command_progress_deg),
+                    "theta_end": float(theta_est),
+                    "theta_speed_deg_s": float(actual_speed_deg_s),
+                    "theta_speed_ratio": float(speed_ratio),
+                    "path_controller": "continuous_history",
+                    "rm_protection_edge": True,
+                    "orbit_issue": "rm_protection_signal",
+                    **(observer_meta or {}),
+                }
+
+            if stop_policy == "tighten_detect":
                 if bool(observer_meta.get("tightened", False)):
                     stop_settle_meta = self._capture_stop_state(min_wait_s=0.12, max_wait_s=0.45)
                     stop_msg = (
@@ -2166,7 +2085,7 @@ class RM63BControllerSkeleton:
                     }
 
             if stop_policy == "fixed_turn" and target_deg is not None:
-                if command_progress_deg + 1e-6 >= float(target_deg):
+                if actual_progress_deg + 1e-6 >= float(target_deg):
                     stop_settle_meta = self._capture_stop_state(min_wait_s=0.1, max_wait_s=0.4)
                     return True, f"fixed-turn completed: {actual_progress_deg:.1f}deg", {
                         "stop_reason": "fixed_turn_completed",
@@ -2186,8 +2105,11 @@ class RM63BControllerSkeleton:
                 * max(0.10, float(speed_scale)),
             )
             if target_deg is not None:
-                remaining_deg = max(0.0, float(target_deg) - float(command_progress_deg))
+                remaining_deg = max(0.0, float(target_deg) - float(actual_progress_deg))
                 if remaining_deg <= 1e-6:
+                    sleep_s = max(0.0, float(self.orbit_control_period_s) - (time.time() - cycle_start_t))
+                    if sleep_s > 1e-4:
+                        time.sleep(float(sleep_s))
                     continue
                 step_nominal_deg = min(float(step_nominal_deg), float(remaining_deg))
             plan, plan_msg = self._plan_locked_orbit_step(
@@ -2199,39 +2121,111 @@ class RM63BControllerSkeleton:
                 float(self.orbit_control_period_s),
             )
             if plan is None:
-                self._safe_slow_stop()
-                self._update_last_target_from_current_pose()
-                return False, f"orbit step plan failed: {plan_msg}", {
-                    "stop_reason": "orbit_step_plan_failed",
+                q_retry_deg, _ = self._read_current_joint_positions_deg()
+                if q_retry_deg is not None:
+                    q_plan_seed_deg = [float(value) for value in q_retry_deg]
+                theta_cmd = float(theta_est)
+                rm_fault_active = (
+                    self._signals_have_arm_error(signals, "4109")
+                    or self._signals_have_arm_error(signals, "4116")
+                )
+                if bool(rm_fault_active):
+                    self._safe_slow_stop()
+                    self._clear_rm_motion_errors()
+                    self._update_last_target_from_current_pose()
+                    return False, "orbit hard fault", {
+                        "stop_reason": "orbit_hard_fault",
+                        "progress_deg": float(actual_progress_deg),
+                        "command_progress_deg": float(command_progress_deg),
+                        "theta_end": float(theta_est),
+                        "theta_speed_deg_s": float(actual_speed_deg_s),
+                        "theta_speed_ratio": float(speed_ratio),
+                        "path_controller": "continuous_history",
+                        "rm_protection_edge": True,
+                        "orbit_issue": str(plan_msg or "orbit_step_plan_failed"),
+                        **(observer_meta or {}),
+                    }
+
+                poll_extra = {
+                    "theta_est_rad": float(theta_est),
+                    "theta_target_rad": float(theta_cmd),
                     "progress_deg": float(actual_progress_deg),
                     "command_progress_deg": float(command_progress_deg),
-                    "theta_end": float(theta_est),
                     "theta_speed_deg_s": float(actual_speed_deg_s),
                     "theta_speed_ratio": float(speed_ratio),
+                    "joint_follow_mode": "plan_retry",
+                    "radius_est_m": sample.get("radius_est"),
+                    "cycle_index": int(cycle_index),
+                    "stop_policy": str(stop_policy),
                     "path_controller": "continuous_history",
-                    **(observer_meta or {}),
+                    "speed_scale": float(speed_scale),
+                    "history_points": int(len(self.last_orbit_history)),
+                    "orbit_issue": str(plan_msg or "orbit_step_plan_failed"),
                 }
+                if observer_meta is not None:
+                    poll_extra.update(observer_meta)
+                self.record_monitor_snapshot("orbit_poll", signals=signals, extra=poll_extra)
+                sleep_s = max(0.0, float(self.orbit_control_period_s) - (time.time() - cycle_start_t))
+                if sleep_s > 1e-4:
+                    time.sleep(float(sleep_s))
+                continue
 
             ret_send, send_mode = self._send_joint_follow_target(plan["q_target_deg"])
             if ret_send != 0:
-                self._safe_slow_stop()
-                self._update_last_target_from_current_pose()
                 fail_signals = self._read_monitor_signals(force_diag=True)
-                protected_recovery = (
+                rm_fault_active = (
                     self._signals_have_arm_error(fail_signals, "4109")
                     or self._signals_have_arm_error(fail_signals, "4116")
                 )
-                return False, f"joint follow failed: {send_mode}", {
-                    "stop_reason": "protected_recovery" if bool(protected_recovery) else "joint_follow_failed",
+                if bool(rm_fault_active):
+                    self._safe_slow_stop()
+                    self._clear_rm_motion_errors()
+                    self._update_last_target_from_current_pose()
+                    return False, "orbit hard fault", {
+                        "stop_reason": "orbit_hard_fault",
+                        "progress_deg": float(actual_progress_deg),
+                        "command_progress_deg": float(command_progress_deg),
+                        "theta_end": float(theta_est),
+                        "theta_speed_deg_s": float(actual_speed_deg_s),
+                        "theta_speed_ratio": float(speed_ratio),
+                        "send_mode": str(send_mode),
+                        "rm_protection_edge": True,
+                        "orbit_issue": str(send_mode),
+                        "path_controller": "continuous_history",
+                        **(observer_meta or {}),
+                    }
+
+                poll_extra = {
+                    "theta_est_rad": float(theta_est),
+                    "theta_target_rad": float(plan["theta_target"]),
                     "progress_deg": float(actual_progress_deg),
                     "command_progress_deg": float(command_progress_deg),
-                    "theta_end": float(theta_est),
-                    "send_mode": str(send_mode),
-                    "protected_recovery": bool(protected_recovery),
-                    "rm_protection_edge": bool(protected_recovery),
+                    "joint_margin_deg": plan.get("joint_margin_deg"),
+                    "joint_step_peak_deg": plan.get("joint_step_peak_deg"),
+                    "accepted_step_deg": plan.get("accepted_step_deg"),
+                    "ik_candidate_count": plan.get("ik_candidate_count"),
+                    "radial_error_m": sample.get("radial_error_m"),
+                    "axial_error_m": sample.get("axial_error_m"),
+                    "orientation_error_deg": sample.get("orientation_error_deg"),
+                    "theta_speed_deg_s": float(actual_speed_deg_s),
+                    "theta_speed_ratio": float(speed_ratio),
+                    "joint_follow_mode": str(send_mode),
+                    "radius_est_m": sample.get("radius_est"),
+                    "cycle_index": int(cycle_index),
+                    "stop_policy": str(stop_policy),
                     "path_controller": "continuous_history",
-                    **(observer_meta or {}),
+                    "speed_scale": float(speed_scale),
+                    "history_points": int(len(self.last_orbit_history)),
+                    "orbit_issue": str(send_mode),
+                    "send_failed": True,
                 }
+                if observer_meta is not None:
+                    poll_extra.update(observer_meta)
+                self.record_monitor_snapshot("orbit_poll", signals=fail_signals, extra=poll_extra)
+                sleep_s = max(0.0, float(self.orbit_control_period_s) - (time.time() - cycle_start_t))
+                if sleep_s > 1e-4:
+                    time.sleep(float(sleep_s))
+                continue
 
             self.last_target_pose = [float(value) for value in plan["logical_pose"][:6]]
             self.last_target_sdk_pose = [float(value) for value in plan["sdk_pose"][:6]]
@@ -2291,13 +2285,16 @@ class RM63BControllerSkeleton:
         released_before_deg=0.0,
     ):
         release_deg = max(0.0, float(release_deg))
+        done_tolerance_deg = self._exit_release_done_tolerance_deg(release_target_deg)
         meta = {
             "exit_release_generated_deg": 0.0,
             "exit_release_generated_points": 0,
-            "exit_release_generated_done": release_deg <= 1e-6,
+            "exit_release_generated_done": release_deg <= done_tolerance_deg,
+            "exit_release_done_tolerance_deg": float(done_tolerance_deg),
         }
-        if release_deg <= 1e-6:
-            return True, "no generated reverse needed", meta
+        if release_deg <= done_tolerance_deg:
+            meta["exit_release_generated_stop_reason"] = "within_tolerance"
+            return True, "generated reverse already within tolerance", meta
 
         motion_sign = 1.0 if float(geometry["sign"]) >= 0.0 else -1.0
         if self.arm is None:
@@ -2324,13 +2321,15 @@ class RM63BControllerSkeleton:
 
         sample = self._sample_orbit_state(geometry, float(theta_start))
         theta_curr = float(sample.get("theta_est", theta_start))
+        theta_release_start = float(theta_curr)
         remaining_deg = float(release_deg)
         generated_deg = 0.0
+        commanded_deg = 0.0
         sent_count = 0
         last_send_mode = ""
         last_plan_msg = ""
 
-        while remaining_deg > 1e-6:
+        while remaining_deg > done_tolerance_deg:
             step_deg = min(float(remaining_deg), max(0.12, min(0.55, float(self.orbit_tangent_speed_deg_s) * 0.020)))
             plan, plan_msg = self._plan_locked_orbit_step(
                 geometry,
@@ -2358,6 +2357,21 @@ class RM63BControllerSkeleton:
             last_send_mode = str(send_mode)
             if ret_send != 0:
                 self._safe_slow_stop()
+                fail_signals = self._read_monitor_signals(force_diag=True)
+                if self._is_rm_protection(fail_signals):
+                    self._clear_rm_motion_errors()
+                    self._update_last_target_from_current_pose()
+                    meta.update(
+                        {
+                            "exit_release_generated_done": False,
+                            "exit_release_generated_stop_reason": "protected_recovery",
+                            "exit_release_generated_send_mode": str(send_mode),
+                            "exit_release_generated_ret": int(ret_send),
+                            "exit_release_generated_deg": float(generated_deg),
+                            "exit_release_generated_points": int(sent_count),
+                        }
+                    )
+                    return False, "generated reverse hit RM protection", meta
                 meta.update(
                     {
                         "exit_release_generated_done": False,
@@ -2371,8 +2385,7 @@ class RM63BControllerSkeleton:
                 return False, f"generated reverse failed: {send_mode}", meta
 
             accepted_deg = abs(float(plan.get("accepted_step_deg", step_deg)))
-            generated_deg += float(accepted_deg)
-            remaining_deg = max(0.0, float(release_deg) - float(generated_deg))
+            commanded_deg += float(accepted_deg)
             theta_curr = float(plan["theta_target"])
             q_seed_deg = [float(value) for value in plan["q_target_deg"]]
             self.last_target_pose = [float(value) for value in plan["logical_pose"][:6]]
@@ -2380,7 +2393,21 @@ class RM63BControllerSkeleton:
             sent_count += 1
 
             time.sleep(max(0.02, float(self.orbit_control_period_s)))
-            signals = self._read_monitor_signals(force_diag=True)
+            sample_after = self._sample_orbit_state(geometry, theta_curr)
+            signals = sample_after["signals"]
+            theta_curr = float(sample_after.get("theta_est", theta_curr))
+            q_actual_deg = signals.get("joint_positions_deg", [])
+            if isinstance(q_actual_deg, (list, tuple)) and q_actual_deg:
+                q_seed_deg = [float(value) for value in q_actual_deg]
+            actual_generated_deg = max(
+                0.0,
+                float(motion_sign) * math.degrees(float(theta_release_start) - float(theta_curr)),
+            )
+            if sample_after.get("pose_curr") is not None:
+                generated_deg = max(float(generated_deg), float(actual_generated_deg))
+            else:
+                generated_deg = max(float(generated_deg), float(commanded_deg))
+            remaining_deg = max(0.0, float(release_deg) - float(generated_deg))
             protected_recovery = (
                 self._signals_have_arm_error(signals, "4109")
                 or self._signals_have_arm_error(signals, "4116")
@@ -2402,6 +2429,8 @@ class RM63BControllerSkeleton:
             )
             if bool(protected_recovery):
                 self._safe_slow_stop()
+                self._clear_rm_motion_errors()
+                self._update_last_target_from_current_pose()
                 meta.update(
                     {
                         "exit_release_generated_done": False,
@@ -2466,6 +2495,8 @@ class RM63BControllerSkeleton:
         meta["exit_release_start_progress_deg"] = float(start_progress_deg)
         meta["exit_release_target_deg"] = float(release_target_deg)
         meta["exit_release_min_actual_deg"] = float(min_actual)
+        done_tolerance_deg = self._exit_release_done_tolerance_deg(min_actual)
+        meta["exit_release_done_tolerance_deg"] = float(done_tolerance_deg)
         if release_target_deg <= 1e-6 or min_actual <= 1e-6:
             meta["exit_release_stop_reason"] = "insufficient_forward_history"
             return True, "no usable release distance", meta
@@ -2513,7 +2544,7 @@ class RM63BControllerSkeleton:
             if not selected_points
             else float(start_progress_deg) - float(selected_points[-1].get("actual_progress_deg", start_progress_deg))
         )
-        if not selected_points or selected_release_deg + 1e-6 < float(min_actual):
+        if not selected_points or selected_release_deg + done_tolerance_deg < float(min_actual):
             fallback_points = select_history_points(False)
             fallback_release_deg = (
                 0.0
@@ -2523,7 +2554,17 @@ class RM63BControllerSkeleton:
             )
             if fallback_release_deg > selected_release_deg:
                 selected_points = fallback_points
+                selected_release_deg = float(fallback_release_deg)
         if not selected_points:
+            selected_points = []
+        first_replay_step_deg = (
+            0.0
+            if not selected_points
+            else float(start_progress_deg) - float(selected_points[0].get("actual_progress_deg", start_progress_deg))
+        )
+        meta["exit_release_first_replay_step_deg"] = float(first_replay_step_deg)
+        if first_replay_step_deg > max(1.20, 1.35 * float(release_target_deg)):
+            meta["exit_release_history_skipped"] = "oversized_first_step"
             selected_points = []
 
         load_ref_sum_ma = max(1.0, float(history[-1].get("current_sum_ma", 0.0)))
@@ -2538,6 +2579,21 @@ class RM63BControllerSkeleton:
             last_send_mode = str(send_mode)
             if ret_send != 0:
                 self._safe_slow_stop()
+                fail_signals = self._read_monitor_signals(force_diag=True)
+                if self._is_rm_protection(fail_signals):
+                    self._clear_rm_motion_errors()
+                    self._update_last_target_from_current_pose()
+                    meta.update(
+                        {
+                            "exit_release_done": False,
+                            "exit_release_stop_reason": "protected_recovery",
+                            "exit_release_send_mode": str(send_mode),
+                            "exit_release_ret": int(ret_send),
+                            "exit_release_actual_deg": float(released_deg),
+                            "exit_release_replay_points": int(sent_count),
+                        }
+                    )
+                    return False, "release replay hit RM protection", meta
                 meta.update(
                     {
                         "exit_release_done": False,
@@ -2583,6 +2639,8 @@ class RM63BControllerSkeleton:
             )
             if bool(protected_recovery):
                 self._safe_slow_stop()
+                self._clear_rm_motion_errors()
+                self._update_last_target_from_current_pose()
                 meta.update(
                     {
                         "exit_release_done": False,
@@ -2593,14 +2651,14 @@ class RM63BControllerSkeleton:
                 )
                 return False, "release replay hit RM protection", meta
             if (
-                released_deg + 1e-6 >= float(min_actual)
+                released_deg + done_tolerance_deg >= float(min_actual)
                 and current_sum_ma <= float(self.load_current_drop_ratio) * float(load_ref_sum_ma)
                 and current_max_ma <= float(self.load_current_drop_ratio) * float(load_ref_max_ma)
             ):
                 relieved = True
                 break
 
-        if released_deg + 1e-6 < float(min_actual):
+        if released_deg + done_tolerance_deg < float(min_actual):
             extra_needed_deg = max(0.0, float(min_actual) - float(released_deg))
             extra_theta = float(sample.get("theta_est", theta_stop))
             latest_sample = self._sample_orbit_state(geometry, extra_theta)
@@ -2634,7 +2692,7 @@ class RM63BControllerSkeleton:
         if last_pose is not None and not self._valid_pose6(self.last_target_pose):
             self.last_target_pose = last_pose.copy()
             self.last_target_sdk_pose = last_pose.copy()
-        done = bool(released_deg + 1e-6 >= float(min_actual))
+        done = bool(released_deg + done_tolerance_deg >= float(min_actual))
         generated_used = float(meta.get("exit_release_generated_deg", 0.0) or 0.0) > 1e-6
         meta.update(
             {
@@ -2654,10 +2712,103 @@ class RM63BControllerSkeleton:
             }
         )
         if not done:
-            msg = f"release replay insufficient: {released_deg:.3f}deg < {min_actual:.3f}deg"
+            msg = (
+                f"release replay insufficient: {released_deg:.3f}deg < "
+                f"{min_actual:.3f}deg (tol={done_tolerance_deg:.3f}deg)"
+            )
             meta["exit_release_message"] = msg
             return False, msg, meta
         return True, "release replay done", meta
+
+    def _is_rm_protection(self, signals):
+        return (
+            self._signals_have_arm_error(signals, "4109")
+            or self._signals_have_arm_error(signals, "4116")
+        )
+
+    def _release_failed_on_protection(self, message, meta):
+        text = str(message).lower()
+        stop_reason = str(meta.get("exit_release_stop_reason", "")).lower()
+        generated_stop_reason = str(meta.get("exit_release_generated_stop_reason", "")).lower()
+        return (
+            "protection" in text
+            or "protected_recovery" in stop_reason
+            or "protected_recovery" in generated_stop_reason
+        )
+
+    def _execute_protected_exit_fallback(
+        self,
+        geometry,
+        theta_stop,
+        retract_normal_xyz,
+        retract_distance_m,
+        release_arc_deg,
+        reason,
+    ):
+        fallback_release_deg = max(float(self.exit_release_replay_deg), float(release_arc_deg), 0.5)
+        meta = {
+            "exit_done": False,
+            "exit_recovery_used": True,
+            "exit_protection_fallback_used": True,
+            "exit_protection_fallback_reason": str(reason),
+            "exit_protection_release_arc_deg": float(fallback_release_deg),
+            "exit_protection_fallback_attempts": 0,
+        }
+        last_message = ""
+
+        for attempt in range(1, 3):
+            prefix = f"exit_protection_attempt_{attempt}"
+            meta["exit_protection_fallback_attempts"] = int(attempt)
+            meta[f"{prefix}_clear"] = self._clear_rm_motion_errors()
+            self._update_last_target_from_current_pose()
+            time.sleep(0.05)
+
+            ok_release, release_msg, release_meta = self._run_exit_release_arc(
+                geometry,
+                theta_stop,
+                fallback_release_deg,
+                min_actual_deg=fallback_release_deg,
+            )
+            meta.update(release_meta)
+            meta[f"{prefix}_release_done"] = bool(ok_release)
+            meta[f"{prefix}_release_message"] = str(release_msg)
+            if not ok_release:
+                last_message = f"protected fallback release failed: {release_msg}"
+                release_protected = self._release_failed_on_protection(release_msg, release_meta)
+                meta[f"{prefix}_release_protected"] = bool(release_protected)
+                if bool(release_protected):
+                    meta[f"{prefix}_release_clear"] = self._clear_rm_motion_errors()
+                    self._update_last_target_from_current_pose()
+                    time.sleep(0.05)
+                    meta["exit_release_partial_ok"] = True
+                    meta["exit_release_partial_message"] = str(release_msg)
+                else:
+                    return False, last_message, meta
+
+            ok_retract, retract_msg = self.retract_from_valve(
+                retract_normal_xyz,
+                retract_distance_m,
+            )
+            meta[f"{prefix}_retract_done"] = bool(ok_retract)
+            meta[f"{prefix}_retract_message"] = str(retract_msg)
+            if ok_retract:
+                meta["exit_done"] = True
+                meta["exit_release_done"] = bool(ok_release)
+                return True, "protected fallback exit done", meta
+
+            last_message = f"protected fallback retract failed: {retract_msg}"
+            retract_signals = self._read_monitor_signals(force_diag=True)
+            retract_protected = self._is_rm_protection(retract_signals) or "protection" in str(retract_msg).lower()
+            meta[f"{prefix}_retract_protected"] = bool(retract_protected)
+            if bool(retract_protected):
+                meta[f"{prefix}_retract_clear"] = self._clear_rm_motion_errors()
+                self._update_last_target_from_current_pose()
+                time.sleep(0.05)
+                if attempt < 2:
+                    continue
+            return False, last_message, meta
+
+        return False, last_message or "protected fallback exit failed", meta
 
     def _execute_orbit_exit(
         self,
@@ -2665,7 +2816,6 @@ class RM63BControllerSkeleton:
         theta_stop,
         retract_normal_xyz,
         retract_distance_m,
-        lift_distance_m,
         release_arc_deg,
         protected_exit=False,
     ):
@@ -2680,20 +2830,26 @@ class RM63BControllerSkeleton:
 
         self._update_last_target_from_current_pose()
         if bool(protected_exit):
-            exit_start_signals = self._read_monitor_signals(force_diag=True)
-            if (
-                self._signals_have_arm_error(exit_start_signals, "4109")
-                or self._signals_have_arm_error(exit_start_signals, "4116")
-            ):
-                exit_meta["exit_pre_release_clear"] = self._clear_rm_motion_errors()
-                self._update_last_target_from_current_pose()
-                time.sleep(0.05)
+            ok_fallback, fallback_msg, fallback_meta = self._execute_protected_exit_fallback(
+                geometry,
+                theta_stop,
+                retract_normal_xyz,
+                retract_distance_m,
+                release_arc_deg,
+                "protected_exit",
+            )
+            exit_meta.update(fallback_meta)
+            return ok_fallback, fallback_msg, exit_meta
+
         mandatory_release_min_deg = None
         if release_arc_deg > 1e-6:
-            mandatory_release_min_deg = min(
-                float(release_arc_deg),
-                max(float(self.exit_release_min_actual_deg), float(self.exit_release_visible_ratio) * float(release_arc_deg)),
-            )
+            mandatory_release_min_deg = float(release_arc_deg)
+        def release_min_ready(meta_obj):
+            if mandatory_release_min_deg is None:
+                return False
+            return float(meta_obj.get("exit_release_actual_deg", 0.0) or 0.0) + self._exit_release_done_tolerance_deg(
+                mandatory_release_min_deg
+            ) >= float(mandatory_release_min_deg)
         ok_release, release_msg, release_meta = self._run_exit_release_arc(
             geometry,
             theta_stop,
@@ -2702,75 +2858,49 @@ class RM63BControllerSkeleton:
         )
         exit_meta.update(release_meta)
         if not ok_release:
-            if bool(protected_exit) and bool(self.exit_recovery_enabled) and release_arc_deg > 1e-6:
-                exit_meta["exit_recovery_used"] = True
-                exit_meta["exit_recovery_release_clear"] = self._clear_rm_motion_errors()
-                self._update_last_target_from_current_pose()
-                recovery_arc_deg = float(release_arc_deg)
-                ok_retry, retry_msg, retry_meta = self._run_exit_release_arc(
+            if bool(self.exit_recovery_enabled) and self._release_failed_on_protection(release_msg, release_meta):
+                ok_fallback, fallback_msg, fallback_meta = self._execute_protected_exit_fallback(
                     geometry,
                     theta_stop,
-                    recovery_arc_deg,
-                    min_actual_deg=mandatory_release_min_deg,
+                    retract_normal_xyz,
+                    retract_distance_m,
+                    release_arc_deg,
+                    "release_protection",
                 )
-                exit_meta["exit_recovery_release_arc_deg"] = float(recovery_arc_deg)
-                exit_meta["exit_recovery_release_actual_deg"] = float(
-                    retry_meta.get("exit_release_actual_deg", 0.0)
-                )
-                exit_meta["exit_recovery_release_done"] = bool(ok_retry)
-                if ok_retry:
-                    exit_meta.update(retry_meta)
-                else:
-                    exit_meta["exit_recovery_release_message"] = str(retry_msg)
-                    return False, f"release arc failed: {retry_msg}", exit_meta
+                exit_meta.update(fallback_meta)
+                return ok_fallback, fallback_msg, exit_meta
+            if release_min_ready(release_meta):
+                exit_meta["exit_release_done"] = True
+                exit_meta["exit_release_partial_ok"] = True
+                exit_meta["exit_release_partial_message"] = str(release_msg)
             else:
                 return False, f"release arc failed: {release_msg}", exit_meta
 
         signals_pre_release = self._read_monitor_signals(force_diag=True)
         exit_meta["exit_pre_retract_current_sum_ma"] = float(signals_pre_release.get("current_sum", 0.0))
         exit_meta["exit_pre_retract_current_max_ma"] = float(signals_pre_release.get("current_max", 0.0))
+        exit_meta["exit_release_strategy"] = "reverse_arc_only"
 
-        exit_meta["exit_release_normal_done"] = True
-        exit_meta["exit_release_normal_distance_m"] = 0.0
-
-        ok_retract, retract_msg = self._retract_from_valve_smooth(
+        ok_retract, retract_msg = self.retract_from_valve(
             retract_normal_xyz,
             retract_distance_m,
-            lift_distance_m,
         )
         if not ok_retract:
             exit_meta["exit_retract_message"] = str(retract_msg)
-            retry_retract = bool(self.exit_recovery_enabled) and (
-                bool(protected_exit)
-                or "protection" in str(retract_msg).lower()
-                or "load high" in str(retract_msg).lower()
-            )
-            if not retry_retract:
-                return False, retract_msg, exit_meta
-            exit_meta["exit_recovery_used"] = True
-            exit_meta["exit_recovery_retract_clear"] = self._clear_rm_motion_errors()
-            self._update_last_target_from_current_pose()
-            extra_release_deg = max(0.5, min(float(self.exit_release_replay_deg), max(float(release_arc_deg), 0.5)))
-            ok_extra_release, extra_release_msg, extra_release_meta = self._run_exit_release_arc(
-                geometry,
-                theta_stop,
-                extra_release_deg,
-                min_actual_deg=min(0.50, extra_release_deg),
-            )
-            exit_meta["exit_recovery_extra_release_done"] = bool(ok_extra_release)
-            exit_meta["exit_recovery_extra_release_message"] = str(extra_release_msg)
-            exit_meta["exit_recovery_extra_release_meta"] = extra_release_meta
-            if not ok_extra_release:
-                return False, f"retract recovery release failed: {extra_release_msg}", exit_meta
-            ok_retry_retract, retry_retract_msg = self.retract_from_valve(
-                retract_normal_xyz,
-                retract_distance_m,
-                lift_distance_m,
-            )
-            exit_meta["exit_recovery_retract_done"] = bool(ok_retry_retract)
-            exit_meta["exit_recovery_retract_message"] = str(retry_retract_msg)
-            if not ok_retry_retract:
-                return False, retry_retract_msg, exit_meta
+            retract_signals = self._read_monitor_signals(force_diag=True)
+            retract_protected = self._is_rm_protection(retract_signals) or "protection" in str(retract_msg).lower()
+            if bool(self.exit_recovery_enabled) and bool(retract_protected):
+                ok_fallback, fallback_msg, fallback_meta = self._execute_protected_exit_fallback(
+                    geometry,
+                    theta_stop,
+                    retract_normal_xyz,
+                    retract_distance_m,
+                    release_arc_deg,
+                    "retract_protection",
+                )
+                exit_meta.update(fallback_meta)
+                return ok_fallback, fallback_msg, exit_meta
+            return False, retract_msg, exit_meta
 
         exit_meta["exit_done"] = True
         if not bool(exit_meta.get("exit_release_done", True)):
@@ -2784,7 +2914,6 @@ class RM63BControllerSkeleton:
         target_turn_deg,
         retract_normal_xyz,
         retract_distance_m,
-        lift_distance_m,
     ):
         run_ok, run_msg, run_meta = self._run_continuous_orbit(
             geometry,
@@ -2795,20 +2924,20 @@ class RM63BControllerSkeleton:
         stop_reason = str(run_meta.get("stop_reason", ""))
         theta_stop = float(run_meta.get("theta_end", 0.0))
         tightened = stop_reason == "tightened"
-        protected_recovery = bool(run_meta.get("protected_recovery", False)) or stop_reason == "protected_recovery"
+        fixed_turn_completed = stop_reason == "fixed_turn_completed"
+        rm_fault_exit = bool(run_meta.get("rm_protection_edge", False)) or stop_reason == "orbit_hard_fault"
         progress_deg = abs(float(run_meta.get("progress_deg", 0.0) or 0.0))
         release_arc_deg = 0.0
-        if tightened:
+        if tightened or fixed_turn_completed:
             release_arc_deg = float(self.exit_release_replay_deg)
-        elif bool(protected_recovery):
+        elif bool(rm_fault_exit):
             release_arc_deg = float(self.exit_release_replay_deg)
         elif progress_deg > 0.30:
             release_arc_deg = min(1.5, max(0.5, float(progress_deg)))
 
         exit_signals = self._read_monitor_signals(force_diag=True)
         protected_exit = (
-            bool(protected_recovery)
-            or bool(run_meta.get("rm_protection_edge", False))
+            bool(rm_fault_exit)
             or self._signals_have_arm_error(exit_signals, "4109")
             or self._signals_have_arm_error(exit_signals, "4116")
         )
@@ -2819,29 +2948,42 @@ class RM63BControllerSkeleton:
             theta_stop,
             retract_normal_xyz,
             retract_distance_m,
-            lift_distance_m,
             release_arc_deg,
             protected_exit=bool(protected_exit),
         )
+        protected_tightened = bool(
+            rm_fault_exit
+            and exit_ok
+            and progress_deg >= max(2.0, float(self.load_min_command_window_deg))
+            and (
+                bool(run_meta.get("rm_protection_edge", False))
+                or bool(run_meta.get("protected_recovery", False))
+                or bool(run_meta.get("high_load", False))
+            )
+        )
         feedback_meta = {
-            "stop_reason": str(stop_reason),
+            "stop_reason": "protected_tightened" if bool(protected_tightened) else str(stop_reason),
             "progress_deg": run_meta.get("progress_deg"),
             "theta_end": run_meta.get("theta_end"),
             "exit_done": bool(exit_meta.get("exit_done", False)),
-            "tightened": bool(tightened),
-            "protected_recovery": bool(protected_recovery),
+            "tightened": bool(tightened or protected_tightened),
+            "fixed_turn_completed": bool(fixed_turn_completed),
+            "protected_recovery": bool(protected_exit),
+            "protected_tightened_exit_done": bool(protected_tightened),
             **run_meta,
             **exit_meta,
         }
-        if stop_policy == "fixed_turn" and run_ok and exit_ok:
+        feedback_meta["protected_recovery"] = bool(protected_exit)
+        if bool(protected_tightened):
+            feedback_meta["stop_reason"] = "protected_tightened"
+            feedback_meta["tightened"] = True
+            feedback_meta["protected_tightened_exit_done"] = True
+            return True, "protected tighten and exit done", feedback_meta
+        if bool(fixed_turn_completed) and run_ok and exit_ok:
             return True, "fixed-turn and exit done", feedback_meta
         if tightened and run_ok and exit_ok:
             return True, "tighten and exit done", feedback_meta
-        if bool(protected_recovery) and exit_ok:
-            return False, "protected recovery exit done", feedback_meta
         if run_ok and exit_ok:
-            if stop_policy == "fixed_turn":
-                return True, "fixed-turn and exit done", feedback_meta
             return False, run_msg, feedback_meta
         if not exit_ok:
             return False, f"{run_msg}; {exit_msg}", feedback_meta
@@ -2916,7 +3058,6 @@ class RM63BControllerSkeleton:
         base_rpy=None,
         retract_normal_xyz=None,
         retract_distance_m=0.05,
-        lift_distance_m=0.0,
     ):
         pose_curr, source, pose_msg = self._read_current_tcp_pose()
         if pose_curr is not None:
@@ -2985,7 +3126,6 @@ class RM63BControllerSkeleton:
             target_deg,
             retract_normal,
             retract_distance_m,
-            lift_distance_m,
         )
         self.record_monitor_snapshot(
             "after_action",
@@ -3009,7 +3149,7 @@ class RM63BControllerSkeleton:
             "load_observer_state": orbit_meta.get("load_observer_state"),
         }
 
-    def _retract_from_valve_smooth(self, normal_xyz, retract_distance_m, lift_distance_m):
+    def retract_from_valve(self, normal_xyz, retract_distance_m):
         if self.last_target_pose is None:
             return False, "missing last_target_pose"
 
@@ -3021,20 +3161,17 @@ class RM63BControllerSkeleton:
         target_pose[0] += float(retract_distance_m) * n[0]
         target_pose[1] += float(retract_distance_m) * n[1]
         target_pose[2] += float(retract_distance_m) * n[2]
-        if abs(float(lift_distance_m)) > 1e-6:
-            target_pose[2] += float(lift_distance_m)
 
         sdk_pose, cmd_frame, resolve_msg = self._logical_tcp_to_sdk_pose(target_pose)
         if sdk_pose is None:
-            return False, f"smooth retract pose resolve failed: {resolve_msg}"
+            return False, f"retract pose resolve failed: {resolve_msg}"
 
         self.record_monitor_snapshot(
             "before_action",
             force=True,
             extra={
-                "action_label": "retract_smooth",
+                "action_label": "retract",
                 "retract_distance_m": float(retract_distance_m),
-                "lift_distance_m": float(lift_distance_m),
                 "logical_target_pose": target_pose,
                 "sdk_target_pose": sdk_pose,
                 "cartesian_cmd_frame": str(cmd_frame),
@@ -3047,9 +3184,9 @@ class RM63BControllerSkeleton:
             self.record_monitor_snapshot(
                 "after_action",
                 force=True,
-                extra={"action_label": "retract_smooth", "result": "ok", "mode": "mock"},
+                extra={"action_label": "retract", "result": "ok", "mode": "mock"},
             )
-            return True, "smooth retract done(mock)"
+            return True, "retract done(mock)"
 
         try:
             ret = self.arm.rm_movel(sdk_pose, self.move_speed_percent, 0, 0, 1)
@@ -3057,21 +3194,21 @@ class RM63BControllerSkeleton:
             self.record_monitor_snapshot(
                 "after_action",
                 force=True,
-                extra={"action_label": "retract_smooth", "result": "exception", "message": str(exc)},
+                extra={"action_label": "retract", "result": "exception", "message": str(exc)},
             )
-            return False, f"smooth retract exception: {exc}"
+            return False, f"retract exception: {exc}"
         if ret != 0:
             self.record_monitor_snapshot(
                 "after_action",
                 force=True,
                 extra={
-                    "action_label": "retract_smooth",
+                    "action_label": "retract",
                     "result": "failed",
                     "ret": int(ret),
                     "cartesian_cmd_frame": str(cmd_frame),
                 },
             )
-            return False, f"smooth retract move failed: {ret}"
+            return False, f"retract move failed: {ret}"
 
         self.last_target_pose = [float(v) for v in target_pose[:6]]
         self.last_target_sdk_pose = [float(v) for v in sdk_pose[:6]]
@@ -3081,189 +3218,21 @@ class RM63BControllerSkeleton:
             signals=signals,
             force=True,
             extra={
-                "action_label": "retract_smooth",
+                "action_label": "retract",
                 "result": "ok",
                 "cartesian_cmd_frame": str(cmd_frame),
                 "logical_target_pose": target_pose,
                 "sdk_target_pose": sdk_pose,
-                "retract_stage_count": 1,
+                "retract_mode": "smooth",
                 "retract_final_distance_m": float(retract_distance_m),
             },
         )
         if self._signals_have_arm_error(signals, "4109") or self._signals_have_arm_error(signals, "4116"):
             self._safe_slow_stop()
-            return False, "smooth retract hit RM protection"
-        return True, "smooth retract done"
-
-    def retract_from_valve(self, normal_xyz, retract_distance_m, lift_distance_m):
-        if self.last_target_pose is None:
-            return False, "missing last_target_pose"
-
-        n = self._vec_normalize(normal_xyz)
-        if n is None:
-            return False, f"invalid retract normal: {normal_xyz}"
-
-        self.record_monitor_snapshot(
-            "before_action",
-            force=True,
-            extra={
-                "action_label": "retract",
-                "retract_distance_m": float(retract_distance_m),
-                "lift_distance_m": float(lift_distance_m),
-            },
-        )
-
-        if self.arm is None:
-            print(
-                "[rm63b] retract_from_valve(mock) "
-                f"normal={n} retract={retract_distance_m:.3f} lift={lift_distance_m:.3f}"
-            )
-            pose = self.last_target_pose.copy()
-            pose[0] += float(retract_distance_m) * n[0]
-            pose[1] += float(retract_distance_m) * n[1]
-            pose[2] += float(retract_distance_m) * n[2]
-            if abs(float(lift_distance_m)) > 1e-6:
-                pose[2] += float(lift_distance_m)
-            self.last_target_pose = pose
-            self.last_target_sdk_pose = pose.copy()
-            self.record_monitor_snapshot(
-                "after_action",
-                force=True,
-                extra={"action_label": "retract", "result": "ok", "mode": "mock"},
-            )
-            return True, "retract done(mock)"
-
-        try:
-            retreat_pose = self.last_target_pose.copy()
-            retract_waypoints = self._build_progressive_distances(
-                float(retract_distance_m),
-                first_step_m=min(0.001, max(0.0, float(retract_distance_m))),
-                max_step_m=min(0.004, max(0.0, float(retract_distance_m))),
-                growth=2.0,
-            )
-
-            current_pose = retreat_pose.copy()
-            current_sdk = None
-            last_cmd_frame = None
-            stage_index = 0
-            stage_pos = 0
-            while stage_pos < len(retract_waypoints):
-                stage_index += 1
-                stage_distance_m = float(retract_waypoints[stage_pos])
-                stage_pose = retreat_pose.copy()
-                stage_pose[0] += float(stage_distance_m) * n[0]
-                stage_pose[1] += float(stage_distance_m) * n[1]
-                stage_pose[2] += float(stage_distance_m) * n[2]
-                stage_sdk, cmd_frame_stage, msg_stage = self._logical_tcp_to_sdk_pose(stage_pose)
-                if stage_sdk is None:
-                    return False, f"retract pose resolve failed: {msg_stage}"
-                ret_stage = self.arm.rm_movel(stage_sdk, self.move_speed_percent, 0, 0, 1)
-                if ret_stage != 0:
-                    prev_distance_m = float(retract_waypoints[stage_pos - 1]) if stage_pos > 0 else 0.0
-                    failed_step_m = float(stage_distance_m - prev_distance_m)
-                    if failed_step_m > 0.0012:
-                        reduced_step_m = max(0.0012, 0.5 * failed_step_m)
-                        reduced_target_m = prev_distance_m + reduced_step_m
-                        retract_waypoints.insert(stage_pos, float(reduced_target_m))
-                        continue
-                    self.record_monitor_snapshot(
-                        "after_action",
-                        force=True,
-                        extra={
-                            "action_label": "retract",
-                            "result": "failed",
-                            "ret": ret_stage,
-                            "cartesian_cmd_frame": str(cmd_frame_stage),
-                            "retract_stage": int(stage_index),
-                            "retract_stage_distance_m": float(stage_distance_m),
-                            "retract_stage_step_m": float(failed_step_m),
-                        },
-                    )
-                    return False, f"retract move failed: {ret_stage}"
-                self.last_target_pose = stage_pose.copy()
-                self.last_target_sdk_pose = stage_sdk.copy()
-                current_pose = stage_pose.copy()
-                current_sdk = stage_sdk.copy()
-                last_cmd_frame = str(cmd_frame_stage)
-                stage_signals = self._read_monitor_signals(force_diag=True)
-                stage_current_max_ma = float(stage_signals.get("current_max", 0.0))
-                stage_current_sum_ma = float(stage_signals.get("current_sum", 0.0))
-                self.record_monitor_snapshot(
-                    "retract_poll",
-                    signals=stage_signals,
-                    force=True,
-                    extra={
-                        "action_label": "retract",
-                        "retract_stage": int(stage_index),
-                        "retract_stage_distance_m": float(stage_distance_m),
-                        "retract_current_sum_ma": float(stage_current_sum_ma),
-                        "retract_current_max_ma": float(stage_current_max_ma),
-                    },
-                )
-                if (
-                    self._signals_have_arm_error(stage_signals, "4109")
-                    or self._signals_have_arm_error(stage_signals, "4116")
-                ):
-                    self._safe_slow_stop()
-                    return False, "retract hit RM protection"
-                if stage_current_max_ma >= max(16000.0, 1.8 * float(self.load_guard_max_abs_ma)):
-                    self._safe_slow_stop()
-                    return False, f"retract load high: {stage_current_max_ma:.0f}mA"
-                stage_pos += 1
-                time.sleep(0.04)
-
-            if abs(float(lift_distance_m)) > 1e-6:
-                lift_pose = current_pose.copy()
-                lift_pose[2] += float(lift_distance_m)
-                lift_sdk, lift_cmd_frame, lift_msg = self._logical_tcp_to_sdk_pose(lift_pose)
-                if lift_sdk is None:
-                    return False, f"lift pose resolve failed: {lift_msg}"
-                ret_lift = self.arm.rm_movel(lift_sdk, self.move_speed_percent, 0, 0, 1)
-                if ret_lift != 0:
-                    self.record_monitor_snapshot(
-                        "after_action",
-                        force=True,
-                        extra={
-                            "action_label": "retract",
-                            "result": "failed",
-                            "ret": ret_lift,
-                            "cartesian_cmd_frame": str(lift_cmd_frame),
-                            "retract_stage": int(len(retract_waypoints) + 1),
-                            "retract_stage_distance_m": float(lift_distance_m),
-                        },
-                    )
-                    return False, f"lift move failed: {ret_lift}"
-                self.last_target_pose = lift_pose.copy()
-                self.last_target_sdk_pose = lift_sdk.copy()
-                current_pose = lift_pose.copy()
-                current_sdk = lift_sdk.copy()
-                last_cmd_frame = str(lift_cmd_frame)
-
-            self.record_monitor_snapshot(
-                "after_action",
-                force=True,
-                extra={
-                    "action_label": "retract",
-                    "result": "ok",
-                    "cartesian_cmd_frame": str(last_cmd_frame),
-                    "logical_target_pose": current_pose,
-                    "sdk_target_pose": current_sdk,
-                    "retract_stage_count": int(len(retract_waypoints)),
-                    "retract_first_stage_distance_m": (
-                        float(retract_waypoints[0]) if retract_waypoints else 0.0
-                    ),
-                    "retract_final_distance_m": float(retract_distance_m),
-                },
-            )
-            return True, "retract done"
-        except Exception as exc:
-            self.record_monitor_snapshot(
-                "after_action",
-                force=True,
-                extra={"action_label": "retract", "result": "exception", "message": str(exc)},
-            )
-            return False, f"retract exception: {exc}"
-
+            self._clear_rm_motion_errors()
+            self._update_last_target_from_current_pose()
+            return False, "retract hit RM protection"
+        return True, "retract done"
 
 def main():
     node = Node()
@@ -3287,10 +3256,11 @@ def main():
         task_id = meta.get("task_id", "unknown")
 
         if event_id == "init_joint_cmd":
-            controller.set_log_context("init_pose", task_id=task_id, action_type="init_pose")
+            init_action_type = str(meta.get("action_type", "init_pose"))
+            controller.set_log_context(init_action_type, task_id=task_id, action_type=init_action_type)
             joints = event["value"].to_numpy(zero_copy_only=False).tolist()
             ok, msg = controller.move_to_init_joint(joints)
-            send_feedback(node, ok, "init_pose", request_id, task_id, msg, controller._build_snapshot_meta())
+            send_feedback(node, ok, init_action_type, request_id, task_id, msg, controller._build_snapshot_meta())
             controller.clear_log_context()
 
         elif event_id == "arm_target_pose":
@@ -3415,7 +3385,6 @@ def main():
                 stop_policy = str(meta.get("stop_policy", controller.default_stop_policy))
                 target_turn_deg = float(meta.get("target_turn_deg", controller.default_target_turn_deg))
                 retract_distance_m = float(meta.get("retract_distance_m", 0.05))
-                lift_distance_m = float(meta.get("lift_distance_m", 0.0))
                 base_rpy = controller._resolve_target_base_rpy(meta)
                 controller.set_log_context(
                     "orbit_valve",
@@ -3433,7 +3402,6 @@ def main():
                     base_rpy=base_rpy,
                     retract_normal_xyz=retract_normal_xyz,
                     retract_distance_m=retract_distance_m,
-                    lift_distance_m=lift_distance_m,
                 )
                 send_feedback(
                     node,
@@ -3468,12 +3436,10 @@ def main():
                     send_feedback(node, False, "retract", request_id, task_id, f"unsupported arm_action frame: {frame}")
                     continue
                 retract_distance_m = float(meta.get("retract_distance_m", 0.05))
-                lift_distance_m = float(meta.get("lift_distance_m", 0.0))
                 controller.set_log_context("retract", task_id=task_id, action_type="retract")
                 ok, msg = controller.retract_from_valve(
                     normal_xyz,
                     retract_distance_m,
-                    lift_distance_m,
                 )
                 send_feedback(node, ok, "retract", request_id, task_id, msg)
                 controller.clear_log_context()

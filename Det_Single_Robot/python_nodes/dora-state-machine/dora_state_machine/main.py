@@ -21,64 +21,45 @@ def _parse_vec3_col(text):
         return np.zeros((3, 1), dtype=np.float64)
     return np.array(vals, dtype=np.float64).reshape((3, 1))
 
-
-def _parse_triplet_env(text, default=None):
-    vals = [float(v.strip()) for v in str(text).split(",") if v.strip()]
-    if len(vals) == 3:
-        return [float(vals[0]), float(vals[1]), float(vals[2])]
-    if default is None:
-        return [0.0, 0.0, 0.0]
-    return [float(default[0]), float(default[1]), float(default[2])]
-
-
 handeye_flange_R = _parse_mat3(os.getenv("HAND_EYE_RIGHT_R", "1,0,0,0,1,0,0,0,1"))
 handeye_flange_t = _parse_vec3_col(os.getenv("HAND_EYE_RIGHT_T", "0,0,0"))
 
-DEFAULT_INIT_JOINT_DEG = [-5.598, 101.285, -163.130, 5.973, -27.015, -4.036]
-DEFAULT_APPROACH_RPY_RAD = [-0.771, -1.540, 0.721]
+FIXED_STOP_POLICY = "tighten_detect"
+FIXED_TARGET_TURN_DEG = 180.0
+FIXED_PRE_INSERT_DISTANCE_M = 0.02
+FIXED_INSERT_DEPTH_M = 0.03
+FIXED_RETRACT_DISTANCE_M = 0.10
 
 
 class State(Enum):
     IDLE = "idle"
-    WAIT_INIT_DONE = "wait_init_done"
+    WAIT_SYSTEM_HOME_DONE = "wait_system_home_done"
+    WAIT_VALVE_INIT_DONE = "wait_valve_init_done"
     WAIT_VALVE_GEOMETRY = "wait_valve_geometry"
     WAIT_PRE_INSERT_DONE = "wait_pre_insert_done"
     WAIT_INSERT_DONE = "wait_insert_done"
     WAIT_ORBIT_DONE = "wait_orbit_done"
+    WAIT_RETURN_HOME_DONE = "wait_return_home_done"
 
 
 class ValveStateMachine:
     def __init__(self, node):
         self.node = node
         self.local_frame_name = "flange0"
-        self.default_approach_rpy_rad = _parse_triplet_env(
-            os.getenv(
-                "DEFAULT_APPROACH_RPY_RAD",
-                ",".join(str(v) for v in DEFAULT_APPROACH_RPY_RAD),
-            ),
-            default=DEFAULT_APPROACH_RPY_RAD,
-        )
-        self.default_init_joint_deg = [float(v) for v in DEFAULT_INIT_JOINT_DEG]
-        self.stop_policy_default = str(os.getenv("ORBIT_STOP_POLICY", "tighten_detect")).lower()
-        self.orbit_target_deg_default = float(os.getenv("ORBIT_TARGET_DEG", "10.0"))
-        self.pre_insert_distance_default_m = float(os.getenv("TOOL_PRE_INSERT_DISTANCE_M", "0.02"))
-        self.insert_depth_default_m = float(os.getenv("TOOL_INSERT_DEPTH_M", "0.03"))
-        self.pre_insert_distance_m = self.pre_insert_distance_default_m
-        self.insert_depth_m = self.insert_depth_default_m
-        self.retract_distance_m = float(os.getenv("TOOL_RETRACT_DISTANCE_M", "0.05"))
-        self.retract_lift_m = float(os.getenv("TOOL_RETRACT_LIFT_M", "0.0"))
         self.front_normal_sign = float(os.getenv("VALVE_FRONT_NORMAL_SIGN", "1.0"))
+        self.system_home_joint_deg = self._parse_required_joint_env("SYSTEM_HOME_JOINT_DEG")
 
         self.state = State.IDLE
         self.task_id = None
         self.valve_id = None
         self.pending_request_id = None
-        self.rotate_direction = "ccw"
-        self.approach_rpy_rad = self.default_approach_rpy_rad.copy()
-        self.stop_policy = self.stop_policy_default
-        self.orbit_target_deg = self.orbit_target_deg_default
-        self.pre_insert_distance_m = self.pre_insert_distance_default_m
-        self.insert_depth_m = self.insert_depth_default_m
+        self.rotate_direction = None
+        self.approach_rpy_rad = None
+        self.stop_policy = FIXED_STOP_POLICY
+        self.orbit_target_deg = FIXED_TARGET_TURN_DEG
+        self.pre_insert_distance_m = FIXED_PRE_INSERT_DISTANCE_M
+        self.insert_depth_m = FIXED_INSERT_DEPTH_M
+        self.retract_distance_m = FIXED_RETRACT_DISTANCE_M
         self.valve_center_f0 = None
         self.valve_plane_normal_f0 = None
         self.valve_front_normal_f0 = None
@@ -87,16 +68,22 @@ class ValveStateMachine:
         self.orbit_radius_m = None
         self.pre_insert_pose_f0 = None
         self.insert_pose_f0 = None
+        self.pending_completion_message = None
+        self.pending_completion_meta = None
+        self.home_command_reason = ""
 
     def _reset_runtime(self):
         self.state = State.IDLE
         self.task_id = None
         self.valve_id = None
         self.pending_request_id = None
-        self.rotate_direction = "ccw"
-        self.approach_rpy_rad = self.default_approach_rpy_rad.copy()
-        self.stop_policy = self.stop_policy_default
-        self.orbit_target_deg = self.orbit_target_deg_default
+        self.rotate_direction = None
+        self.approach_rpy_rad = None
+        self.stop_policy = FIXED_STOP_POLICY
+        self.orbit_target_deg = FIXED_TARGET_TURN_DEG
+        self.pre_insert_distance_m = FIXED_PRE_INSERT_DISTANCE_M
+        self.insert_depth_m = FIXED_INSERT_DEPTH_M
+        self.retract_distance_m = FIXED_RETRACT_DISTANCE_M
         self.valve_center_f0 = None
         self.valve_plane_normal_f0 = None
         self.valve_front_normal_f0 = None
@@ -105,6 +92,9 @@ class ValveStateMachine:
         self.orbit_radius_m = None
         self.pre_insert_pose_f0 = None
         self.insert_pose_f0 = None
+        self.pending_completion_message = None
+        self.pending_completion_meta = None
+        self.home_command_reason = ""
 
     def _new_request(self):
         self.pending_request_id = str(uuid.uuid4())
@@ -138,7 +128,7 @@ class ValveStateMachine:
                     reply_meta[key] = float(meta[key])
                 except Exception:
                     pass
-        for key in ["tightened", "exit_done"]:
+        for key in ["tightened", "exit_done", "protected_recovery", "protected_tightened_exit_done"]:
             if key in meta:
                 reply_meta[key] = self._parse_boolish(meta.get(key), default=False)
         return reply_meta
@@ -171,6 +161,16 @@ class ValveStateMachine:
                 return None
         return None
 
+    def _parse_required_joint_env(self, key):
+        text = str(os.getenv(key, "")).strip()
+        vals = [segment.strip() for segment in text.split(",") if segment.strip()]
+        if len(vals) != 6:
+            raise ValueError(f"{key} must contain 6 comma-separated joint values")
+        try:
+            return [float(v) for v in vals]
+        except Exception as exc:
+            raise ValueError(f"{key} must contain numeric joint values") from exc
+
     def _parse_boolish(self, value, default=False):
         if isinstance(value, bool):
             return value
@@ -199,7 +199,83 @@ class ValveStateMachine:
                     ]
                 except Exception:
                     pass
-        return self.default_approach_rpy_rad.copy()
+        return None
+
+    def _parse_required_float(self, packet, key):
+        if key not in packet:
+            raise ValueError(f"task_packet missing required field: {key}")
+        try:
+            return float(packet[key])
+        except Exception:
+            raise ValueError(f"task_packet field {key} must be numeric")
+
+    def _parse_required_init_joint(self, packet):
+        init_joint = packet.get("init_joint")
+        if not isinstance(init_joint, (list, tuple)) or len(init_joint) != 6:
+            raise ValueError("task_packet init_joint must be a 6-element list")
+        try:
+            return [float(v) for v in init_joint[:6]]
+        except Exception:
+            raise ValueError("task_packet init_joint must contain numeric values")
+
+    def _parse_required_task_config(self, packet):
+        task_id = str(packet.get("task_id", "")).strip()
+        if not task_id:
+            raise ValueError("task_packet missing required field: task_id")
+
+        if "valve_id" not in packet:
+            raise ValueError("task_packet missing required field: valve_id")
+        try:
+            valve_id = int(packet["valve_id"])
+        except Exception:
+            raise ValueError("task_packet field valve_id must be an integer")
+
+        pkt_dir = str(packet.get("direction", packet.get("rotate_dir", ""))).lower().strip()
+        if pkt_dir not in ["cw", "ccw"]:
+            raise ValueError("task_packet must include direction as 'cw' or 'ccw'")
+
+        approach_rpy_rad = self._parse_approach_rpy_rad(packet)
+        if approach_rpy_rad is None:
+            raise ValueError(
+                "task_packet must include approach_rpy_rad or init_pose_base.rx_rad/ry_rad/rz_rad"
+            )
+
+        init_joint = self._parse_required_init_joint(packet)
+
+        return {
+            "task_id": task_id,
+            "valve_id": valve_id,
+            "direction": pkt_dir,
+            "approach_rpy_rad": approach_rpy_rad,
+            "init_joint": init_joint,
+        }
+
+    def _send_joint_command(self, joints_deg, action_type, task_id="", extra_meta=None):
+        req_id = self._new_request()
+        metadata = {
+            "request_id": req_id,
+            "task_id": str(task_id or ""),
+            "action_type": str(action_type),
+            "snapshot_frame": self.local_frame_name,
+        }
+        if extra_meta:
+            metadata.update(extra_meta)
+        self.node.send_output("init_joint_cmd", pa.array([float(v) for v in joints_deg[:6]]), metadata=metadata)
+
+    def _send_system_home(self, reason, task_id=""):
+        self.home_command_reason = str(reason)
+        self._send_joint_command(
+            self.system_home_joint_deg,
+            "system_home_pose",
+            task_id=task_id,
+            extra_meta={"home_reason": str(reason)},
+        )
+
+    def start_system_home(self):
+        if self.state != State.IDLE:
+            return
+        self._send_system_home("startup")
+        self.state = State.WAIT_SYSTEM_HOME_DONE
 
     def _build_local_tcp_poses(self, slot_center_f0, normal_f0):
         # box-to-pose now emits a front-facing plane normal consistently.
@@ -260,44 +336,32 @@ class ValveStateMachine:
             return
 
         packet = json.loads(event["value"][0].as_py())
-        ready = bool(packet.get("parked", packet.get("ready", False)))
-        if not ready:
-            print("[state-machine] packet not ready, ignore")
+
+        try:
+            task_cfg = self._parse_required_task_config(packet)
+        except ValueError as exc:
+            self._fail_and_reset(str(exc))
             return
 
-        self.task_id = str(packet.get("task_id", str(uuid.uuid4())))
-        self.valve_id = int(packet.get("valve_id", -1))
-        pkt_dir = str(packet.get("direction", packet.get("rotate_dir", ""))).lower()
-        if pkt_dir not in ["cw", "ccw"]:
-            self._fail_and_reset("task_packet must include direction as 'cw' or 'ccw'")
-            return
+        self.task_id = str(task_cfg["task_id"])
+        self.valve_id = int(task_cfg["valve_id"])
+        self.rotate_direction = str(task_cfg["direction"])
+        self.approach_rpy_rad = [float(v) for v in task_cfg["approach_rpy_rad"]]
+        self.stop_policy = FIXED_STOP_POLICY
+        self.orbit_target_deg = FIXED_TARGET_TURN_DEG
+        self.pre_insert_distance_m = FIXED_PRE_INSERT_DISTANCE_M
+        self.insert_depth_m = FIXED_INSERT_DEPTH_M
+        self.retract_distance_m = FIXED_RETRACT_DISTANCE_M
 
-        self.rotate_direction = pkt_dir
-        self.approach_rpy_rad = self._parse_approach_rpy_rad(packet)
-        self.stop_policy = str(packet.get("stop_policy", self.stop_policy_default)).lower()
-        self.orbit_target_deg = float(packet.get("target_turn_deg", self.orbit_target_deg_default))
-        self.pre_insert_distance_m = float(packet.get("pre_insert_distance_m", self.pre_insert_distance_default_m))
-        self.insert_depth_m = float(packet.get("insert_depth_m", self.insert_depth_default_m))
-
-        init_joint = packet.get("init_joint", self.default_init_joint_deg)
-        req_id = self._new_request()
-        self.node.send_output(
-            "init_joint_cmd",
-            pa.array([float(v) for v in init_joint]),
-            metadata={
-                "request_id": req_id,
-                "task_id": self.task_id,
-                "action_type": "init_pose",
-                "snapshot_frame": self.local_frame_name,
-            },
-        )
-        self.state = State.WAIT_INIT_DONE
+        self._send_joint_command(task_cfg["init_joint"], "valve_init_pose", task_id=self.task_id)
+        self.state = State.WAIT_VALVE_INIT_DONE
         print(
             f"[state-machine] task accepted: valve_id={self.valve_id} "
             f"dir={self.rotate_direction} approach_rpy_rad={self.approach_rpy_rad} "
-            f"stop_policy={self.stop_policy} target_turn_deg={self.orbit_target_deg:.3f} "
+            f"fixed_stop_policy={self.stop_policy} fixed_target_turn_deg={self.orbit_target_deg} "
             f"pre_insert_distance_m={self.pre_insert_distance_m:.3f} "
-            f"insert_depth_m={self.insert_depth_m:.3f}"
+            f"insert_depth_m={self.insert_depth_m:.3f} "
+            f"retract_distance_m={self.retract_distance_m:.3f}"
         )
 
     def handle_arm_feedback(self, event):
@@ -311,12 +375,30 @@ class ValveStateMachine:
             return
 
         if not success:
+            if self.state == State.WAIT_SYSTEM_HOME_DONE and action_type == "system_home_pose":
+                print(f"[state-machine] startup system home failed: {meta.get('message', '')}")
+                self._reset_runtime()
+                return
+            if self.state == State.WAIT_RETURN_HOME_DONE and action_type == "system_home_pose":
+                failure_meta = dict(self.pending_completion_meta or {})
+                failure_meta["returned_home"] = False
+                failure_meta["home_reason"] = "task_complete"
+                failure_message = f"arm action failed: {action_type}; {meta.get('message', '')}"
+                self._fail_and_reset(failure_message, extra_meta=failure_meta)
+                return
             failure_message = f"arm action failed: {action_type}; {meta.get('message', '')}"
             failure_meta = self._build_orbit_reply_meta(meta) if action_type == "orbit_valve" else None
             self._fail_and_reset(failure_message, extra_meta=failure_meta)
             return
 
-        if self.state == State.WAIT_INIT_DONE and action_type == "init_pose":
+        if self.state == State.WAIT_SYSTEM_HOME_DONE and action_type == "system_home_pose":
+            print("[state-machine] system home ready")
+            self.state = State.IDLE
+            self.pending_request_id = None
+            self.home_command_reason = ""
+            return
+
+        if self.state == State.WAIT_VALVE_INIT_DONE and action_type == "valve_init_pose":
             self._trigger_vision()
             self.state = State.WAIT_VALVE_GEOMETRY
             return
@@ -341,7 +423,6 @@ class ValveStateMachine:
                 "direction": self.rotate_direction,
                 "stop_policy": self.stop_policy,
                 "retract_distance_m": float(self.retract_distance_m),
-                "lift_distance_m": float(self.retract_lift_m),
             }
             if self.stop_policy == "fixed_turn":
                 orbit_meta["target_turn_deg"] = float(self.orbit_target_deg)
@@ -354,11 +435,22 @@ class ValveStateMachine:
             return
 
         if self.state == State.WAIT_ORBIT_DONE and action_type == "orbit_valve":
-            reply_message = str(meta.get("message", "valve probe flow done: pre_insert -> insert -> orbit+exit"))
+            self.pending_completion_message = str(
+                meta.get("message", "valve probe flow done: pre_insert -> insert -> orbit+exit")
+            )
+            self.pending_completion_meta = self._build_orbit_reply_meta(meta)
+            self._send_system_home("task_complete", task_id=self.task_id)
+            self.state = State.WAIT_RETURN_HOME_DONE
+            return
+
+        if self.state == State.WAIT_RETURN_HOME_DONE and action_type == "system_home_pose":
+            reply_meta = dict(self.pending_completion_meta or {})
+            reply_meta["returned_home"] = True
+            reply_meta["home_reason"] = "task_complete"
             self._send_bridge_reply(
                 "completed",
-                reply_message,
-                extra_meta=self._build_orbit_reply_meta(meta),
+                str(self.pending_completion_message or "valve task done and returned home"),
+                extra_meta=reply_meta,
             )
             self._reset_runtime()
 
@@ -431,8 +523,6 @@ class ValveStateMachine:
             "pre_insert_pose",
             {
                 "stage": "pre_insert",
-                "pre_insert_distance_m": float(self.pre_insert_distance_m),
-                "insert_depth_m": float(self.insert_depth_m),
                 "normal_x": float(self.valve_front_normal_f0[0]),
                 "normal_y": float(self.valve_front_normal_f0[1]),
                 "normal_z": float(self.valve_front_normal_f0[2]),
@@ -445,6 +535,7 @@ def main():
     node = Node()
     sm = ValveStateMachine(node)
     print("[state-machine] started")
+    sm.start_system_home()
 
     for event in node:
         if event["type"] != "INPUT":

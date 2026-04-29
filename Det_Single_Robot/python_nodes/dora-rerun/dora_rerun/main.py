@@ -11,7 +11,31 @@ except Exception:
     cv2 = None
 
 
-def decode_image(event):
+VISION_OVERLAY_PATHS = (
+    "vision/bbox",
+    "vision/mask",
+    "vision/geometry",
+    "vision/keypoints",
+)
+
+
+def metadata_task_id(meta):
+    return str(meta.get("task_id", "")).strip()
+
+
+def should_skip_overlay(meta, active_task_id):
+    event_task_id = metadata_task_id(meta)
+    if not active_task_id or not event_task_id:
+        return False
+    return event_task_id != active_task_id
+
+
+def clear_vision_overlays():
+    for path in VISION_OVERLAY_PATHS:
+        rr.log(path, rr.Clear(recursive=True))
+
+
+def decode_image_rgb(event):
     meta = event.get("metadata", {})
     width = int(meta.get("width", 0))
     height = int(meta.get("height", 0))
@@ -22,9 +46,12 @@ def decode_image(event):
     if arr.size != width * height * 3:
         return None
     img = arr.reshape((height, width, 3))
-    if str(meta.get("encoding", "bgr8")).lower() == "rgb8":
-        img = img[:, :, ::-1]
-    return img
+    encoding = str(meta.get("encoding", "bgr8")).lower()
+    if encoding == "bgr8":
+        return np.ascontiguousarray(img[:, :, ::-1])
+    if encoding == "rgb8":
+        return np.ascontiguousarray(img)
+    return None
 
 
 def decode_mask(event):
@@ -208,7 +235,7 @@ def main():
     node = Node()
     rr.init("det-single-robot-rerun", spawn=True)
 
-    latest_geometry_meta = {}
+    active_task_id = ""
 
     print("[dora-rerun] started")
 
@@ -217,30 +244,51 @@ def main():
             continue
 
         if event["id"] == "camera_image":
-            image = decode_image(event)
+            meta = dict(event.get("metadata", {}))
+            image = decode_image_rgb(event)
             if image is not None:
                 rr.set_time("time", timestamp=time.time())
-                rr.log("vision/camera", rr.Image(image))
+                rr.log("vision/camera", rr.Image(image, color_model="RGB"))
+                image_task_id = metadata_task_id(meta)
+                if image_task_id and image_task_id != active_task_id:
+                    clear_vision_overlays()
+                    active_task_id = image_task_id
+                    print(
+                        "[dora-rerun] cleared stale overlays for new camera task "
+                        f"task_id={active_task_id} valve_id={meta.get('valve_id', '')}"
+                    )
             continue
 
         if event["id"] == "boxes2d":
+            meta = dict(event.get("metadata", {}))
             boxes = decode_boxes(event)
             if boxes is not None:
+                if should_skip_overlay(meta, active_task_id):
+                    print(f"[dora-rerun] skip stale boxes2d: task_id={metadata_task_id(meta)} active={active_task_id}")
+                    continue
                 rr.set_time("time", timestamp=time.time())
                 log_boxes_overlay(boxes)
             continue
 
         if event["id"] == "wheel_mask":
+            meta = dict(event.get("metadata", {}))
             mask = decode_mask(event)
             if mask is not None:
+                if should_skip_overlay(meta, active_task_id):
+                    print(f"[dora-rerun] skip stale wheel_mask: task_id={metadata_task_id(meta)} active={active_task_id}")
+                    continue
                 rr.set_time("time", timestamp=time.time())
                 log_mask_overlay(mask)
             continue
 
         if event["id"] == "valve_geometry":
-            latest_geometry_meta = dict(event.get("metadata", {}))
+            geometry_meta = dict(event.get("metadata", {}))
+            geometry_vec = decode_geometry_vec(event)
+            if should_skip_overlay(geometry_meta, active_task_id):
+                print(f"[dora-rerun] skip stale valve_geometry: task_id={metadata_task_id(geometry_meta)} active={active_task_id}")
+                continue
             rr.set_time("time", timestamp=time.time())
-            log_geometry_overlay(build_geometry_overlay(latest_geometry_meta, decode_geometry_vec(event)))
+            log_geometry_overlay(build_geometry_overlay(geometry_meta, geometry_vec))
 
 
 if __name__ == "__main__":

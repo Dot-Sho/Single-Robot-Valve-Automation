@@ -2462,9 +2462,13 @@
 - 建议的单阀门联调方式:
   1. 启动 Dora 主链
   2. 确认 `dora-udp-bridge` 在监听 `9100`
-  3. 运行:
-     - `python Det_Single_Robot/scripts/mock_chassis_single_valve.py`
-  4. 观察:
+  3. 查看可用阀门姿态:
+     - `python Det_Single_Robot/scripts/mock_chassis_single_valve.py --list-valves`
+  4. 选择目标阀门并发送:
+     - 旧阀门姿态: `python Det_Single_Robot/scripts/mock_chassis_single_valve.py --valve-id 1`
+     - 新阀门姿态: `python Det_Single_Robot/scripts/mock_chassis_single_valve.py --valve-id 2`
+     - 只打印不发送: `python Det_Single_Robot/scripts/mock_chassis_single_valve.py --valve-id 2 --dry-run`
+  5. 观察:
      - `task_packet` 是否被接收
      - `init_pose` 是否完成并回执
      - `vision_trigger / valve_geometry / pre_insert / insert / orbit / retract`

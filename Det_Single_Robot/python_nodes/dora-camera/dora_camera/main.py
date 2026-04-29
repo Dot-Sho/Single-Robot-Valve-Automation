@@ -45,6 +45,34 @@ def parse_bool(name, default=False):
     return text in ["1", "true", "yes", "y", "on"]
 
 
+def decode_trigger_metadata(event):
+    try:
+        value = event["value"][0].as_py()
+        if isinstance(value, bytes):
+            value = value.decode("utf-8")
+        trigger = json.loads(value) if isinstance(value, str) else value
+    except Exception:
+        return {}
+    if not isinstance(trigger, dict):
+        return {}
+
+    meta = {}
+    if trigger.get("task_id") is not None:
+        meta["task_id"] = str(trigger.get("task_id"))
+    if trigger.get("valve_id") is not None:
+        try:
+            meta["valve_id"] = int(trigger.get("valve_id"))
+        except Exception:
+            meta["valve_id"] = str(trigger.get("valve_id"))
+    if trigger.get("stage") is not None:
+        meta["vision_stage"] = str(trigger.get("stage"))
+    if trigger.get("mode") is not None:
+        meta["vision_mode"] = str(trigger.get("mode"))
+    if trigger.get("direction") is not None:
+        meta["direction"] = str(trigger.get("direction")).lower()
+    return meta
+
+
 def frame_to_bgr_image(frame):
     if cv2 is None:
         return None
@@ -456,10 +484,12 @@ def main():
 
         should_capture = False
         capture_reason = ""
+        trigger_meta = {}
         if camera.snapshot_on_trigger:
             if event["id"] == "vision_trigger":
                 should_capture = True
                 capture_reason = "vision_trigger"
+                trigger_meta = decode_trigger_metadata(event)
             else:
                 continue
         else:
@@ -476,11 +506,14 @@ def main():
         except Exception as exc:
             camera._note_capture_issue(f"read loop dropped current tick: {exc}")
             continue
+        if trigger_meta:
+            meta.update(trigger_meta)
 
         if camera.snapshot_on_trigger:
             print(
                 "[camera] snapshot capture "
-                f"reason={capture_reason} frame_id={meta.get('camera_frame_id', '')}"
+                f"reason={capture_reason} frame_id={meta.get('camera_frame_id', '')} "
+                f"task_id={meta.get('task_id', '')} valve_id={meta.get('valve_id', '')}"
             )
 
         camera.maybe_save_debug_image_once(image, meta)
