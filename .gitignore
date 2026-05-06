@@ -68,6 +68,8 @@ Det_Single_Robot/offline_validation/
 Det_Single_Robot/offline_validation_debug/
 Det_Single_Robot/real_capture/
 Det_Single_Robot/Pic/
+Det_Single_Robot/CONTEXT_DORA.md
+Det_Single_Robot/RECOVERED_CONVERSATION_SUMMARY_*.json
 
 # Third-party nested repositories
 external/sam2/
