@@ -109,21 +109,19 @@ nodes:
     env:
       RM_ENABLE_SDK: "1"
       RM_MOVE_SPEED_PERCENT: "12"
-      RM_ORBIT_SPEED_PERCENT: "6"
       RM_DIRECTION_POLARITY: "1"
-      RM_ORBIT_SEGMENT_DEG: "10.0"
-      RM_ORBIT_ORIENTATION_MODE: "tool_axis_roll_opt"
-      RM_ORBIT_ROLL_WINDOW_DEG: "180.0"
-      RM_ORBIT_ROLL_STEP_DEG: "15.0"
-      RM_TIGHTEN_BATCH_DEG: "180.0"
-      RM_TIGHTEN_SOFT_DELTA_SUM_MA: "900.0"
-      RM_TIGHTEN_SOFT_DELTA_MAX_MA: "650.0"
       RM_EXIT_RELEASE_REPLAY_DEG: "14.0"
       RM_ORBIT_HISTORY_MAX_DEG: "90.0"
       RM_MONITOR_LOG_PATH: "logs/rm63b_monitor.jsonl"
       RM_USE_MANUAL_TOOL_FRAME: "1"
       RM_TOOL_LENGTH_M: "0.15"
       RM_CARTESIAN_CMD_FRAME: "auto"
+      RM_REALTIME_WATCHDOG_ENABLED: "1"
+      RM_REALTIME_WATCHDOG_ACTIVE_STOP: "1"
+      RM_REALTIME_PUSH_TARGET_IP: "auto"
+      RM_REALTIME_PUSH_PORT: "8098"
+      RM_REALTIME_PUSH_CYCLE_MS: "10"
+      RM_REALTIME_WATCHDOG_CONFIRM_S: "0.08"
 
   - id: state_machine
     build: /home/s402/anaconda3/envs/dora311/bin/python -m pip install -e python_nodes/dora-state-machine

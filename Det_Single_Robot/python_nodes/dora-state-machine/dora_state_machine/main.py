@@ -24,6 +24,8 @@ def _parse_vec3_col(text):
 handeye_flange_R = _parse_mat3(os.getenv("HAND_EYE_RIGHT_R", "1,0,0,0,1,0,0,0,1"))
 handeye_flange_t = _parse_vec3_col(os.getenv("HAND_EYE_RIGHT_T", "0,0,0"))
 
+# Normal production runs detect tightening from current/load and motion collapse.
+# Keep "fixed_turn" support in the arm node for rotation-direction/tooling tests.
 FIXED_STOP_POLICY = "tighten_detect"
 FIXED_TARGET_TURN_DEG = 180.0
 FIXED_PRE_INSERT_DISTANCE_M = 0.02
@@ -200,14 +202,6 @@ class ValveStateMachine:
                 except Exception:
                     pass
         return None
-
-    def _parse_required_float(self, packet, key):
-        if key not in packet:
-            raise ValueError(f"task_packet missing required field: {key}")
-        try:
-            return float(packet[key])
-        except Exception:
-            raise ValueError(f"task_packet field {key} must be numeric")
 
     def _parse_required_init_joint(self, packet):
         init_joint = packet.get("init_joint")

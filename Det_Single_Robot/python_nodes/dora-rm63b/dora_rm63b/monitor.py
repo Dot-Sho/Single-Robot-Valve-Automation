@@ -119,13 +119,6 @@ class MonitorMixin:
             "controller_temperature_c",
             "controller_system_error",
             "arm_err",
-            "force_sensor_available",
-            "force_raw",
-            "force_zero",
-            "force_work_zero",
-            "force_tool_zero",
-            "force_tool_norm_n",
-            "torque_tool_norm_nm",
         ]
         for key in optional_signal_fields:
             if key in signals and signals.get(key) is not None:
@@ -195,39 +188,6 @@ class MonitorMixin:
                     diag["arm_err"] = self._sanitize_nested(arm_all_state.get("err"), ndigits=0)
         except Exception:
             pass
-
-        if self.monitor_force_poll:
-            try:
-                ret_force, force_data = self.arm.rm_get_force_data()
-                force_ok = bool(ret_force == 0 and isinstance(force_data, dict))
-                diag["force_sensor_available"] = force_ok
-                if force_ok:
-                    tool_force = [float(v) for v in force_data.get("tool_zero_force_data", [])[:6]]
-                    work_force = [float(v) for v in force_data.get("work_zero_force_data", [])[:6]]
-                    raw_force = [float(v) for v in force_data.get("force_data", [])[:6]]
-                    zero_force = [float(v) for v in force_data.get("zero_force_data", [])[:6]]
-                    diag["force_raw"] = self._round_list(raw_force, ndigits=4)
-                    diag["force_zero"] = self._round_list(zero_force, ndigits=4)
-                    diag["force_work_zero"] = self._round_list(work_force, ndigits=4)
-                    diag["force_tool_zero"] = self._round_list(tool_force, ndigits=4)
-                    if len(tool_force) >= 6:
-                        diag["force_tool_norm_n"] = round(
-                            float(np.linalg.norm(np.array(tool_force[:3], dtype=np.float64))),
-                            4,
-                        )
-                        diag["torque_tool_norm_nm"] = round(
-                            float(np.linalg.norm(np.array(tool_force[3:6], dtype=np.float64))),
-                            4,
-                        )
-                else:
-                    self.monitor_force_poll = False
-                    self.force_monitor_disabled_reason = f"rm_get_force_data ret={ret_force}"
-                    print(f"[rm63b] disable force monitor polling: {self.force_monitor_disabled_reason}")
-            except Exception:
-                diag["force_sensor_available"] = False
-                self.monitor_force_poll = False
-                self.force_monitor_disabled_reason = "rm_get_force_data exception"
-                print(f"[rm63b] disable force monitor polling: {self.force_monitor_disabled_reason}")
 
         self.last_monitor_diag = dict(diag)
         self.last_monitor_diag_t = float(now)

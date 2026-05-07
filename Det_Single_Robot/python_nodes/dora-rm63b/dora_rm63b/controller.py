@@ -9,9 +9,10 @@ import numpy as np
 from .monitor import MonitorMixin
 from .orbit import OrbitMixin
 from .pose_math import PoseMathMixin
+from .realtime_watchdog import RealtimeWatchdogMixin
 
 
-class RM63BController(PoseMathMixin, MonitorMixin, OrbitMixin):
+class RM63BController(PoseMathMixin, MonitorMixin, RealtimeWatchdogMixin, OrbitMixin):
     def __init__(self):
         self.enable_sdk = str(os.getenv("RM_ENABLE_SDK", "0")).lower() in ["1", "true", "yes"]
         self.arm_ip = os.getenv("RM_ARM_IP", "192.168.1.18")
@@ -24,6 +25,7 @@ class RM63BController(PoseMathMixin, MonitorMixin, OrbitMixin):
         self.orbit_joint_guard_deg = max(2.0, float(os.getenv("RM_ORBIT_JOINT_GUARD_DEG", "8.0")))
         self.orbit_max_joint_step_deg = max(0.1, float(os.getenv("RM_ORBIT_MAX_JOINT_STEP_DEG", "0.9")))
 
+        # "fixed_turn" is intentionally kept for future tool/rotation validation.
         self.default_stop_policy = "tighten_detect"
         self.default_target_turn_deg = 180.0
         polarity_text = str(os.getenv("RM_DIRECTION_POLARITY", "1")).strip()
@@ -71,11 +73,6 @@ class RM63BController(PoseMathMixin, MonitorMixin, OrbitMixin):
         self.monitor_log_path = str(os.getenv("RM_MONITOR_LOG_PATH", "")).strip()
         self.monitor_log_interval_s = 0.05
         self.monitor_diag_interval_s = max(0.05, float(os.getenv("RM_MONITOR_DIAG_INTERVAL_S", "0.12")))
-        self.monitor_force_poll = str(os.getenv("RM_MONITOR_FORCE_POLL", "1")).lower() in [
-            "1",
-            "true",
-            "yes",
-        ]
         self.current_log_context = {
             "phase": "idle",
             "task_id": "",
@@ -85,7 +82,6 @@ class RM63BController(PoseMathMixin, MonitorMixin, OrbitMixin):
         self.last_monitor_joint_sample = None
         self.last_monitor_diag_t = 0.0
         self.last_monitor_diag = {}
-        self.force_monitor_disabled_reason = ""
 
         self.use_manual_tool_frame = str(os.getenv("RM_USE_MANUAL_TOOL_FRAME", "1")).lower() in [
             "1",
@@ -121,6 +117,7 @@ class RM63BController(PoseMathMixin, MonitorMixin, OrbitMixin):
         self.last_orbit_geometry = None
         self.joint_min_deg = None
         self.joint_max_deg = None
+        self._init_realtime_watchdog_attrs()
         self._prepare_log_sink()
         self._try_init_arm()
         print(
@@ -153,6 +150,7 @@ class RM63BController(PoseMathMixin, MonitorMixin, OrbitMixin):
             self.rm_euler_t_cls = rm_euler_t
             self.rm_inverse_kinematics_params_t_cls = rm_inverse_kinematics_params_t
             print(f"[rm63b] connected to RM arm {self.arm_ip}:{self.arm_port}")
+            self._setup_realtime_watchdog()
 
             if self.use_manual_tool_frame:
                 frame = rm_frame_t(
@@ -192,8 +190,13 @@ class RM63BController(PoseMathMixin, MonitorMixin, OrbitMixin):
     def _safe_slow_stop(self):
         if self.arm is None:
             return
+        lock = getattr(self, "_rm_motion_lock", None)
         try:
-            self.arm.rm_set_arm_slow_stop()
+            if lock is None:
+                self.arm.rm_set_arm_slow_stop()
+            else:
+                with lock:
+                    self.arm.rm_set_arm_slow_stop()
         except Exception:
             pass
 

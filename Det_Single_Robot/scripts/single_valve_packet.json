@@ -1,16 +1,9 @@
 {
-  "ready": true,
   "task_id": "single-valve-local-test",
   "valve_id": 1,
-  "direction": "ccw",
-  "stop_policy": "tighten_detect",
-  "target_turn_deg": 180.0,
+  "direction": "cw",
   "init_joint": [-105.588, 43.486, -154.706, 82.93, -100.088, -110.896],
   "approach_rpy_rad": [-2.728, -1.517, 2.665],
-  "pre_insert_distance_m": 0.02,
-  "insert_depth_m": 0.03,
-  "retract_distance_m": 0.05,
-  "retract_lift_m": 0.0,
   "init_pose_base": {
     "x_mm": -203.146,
     "y_mm": 235.36,

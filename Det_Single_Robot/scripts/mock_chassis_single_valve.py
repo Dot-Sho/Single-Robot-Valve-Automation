@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 COMMON_PACKET = {
-    "direction": "ccw",
+    "direction": "cw",
 }
 
 
@@ -114,7 +114,12 @@ def main():
     parser.add_argument("--send-port", type=int, default=9100, help="UDP bridge listen port.")
     parser.add_argument("--reply-ip", type=str, default="0.0.0.0", help="Local reply bind IP.")
     parser.add_argument("--reply-port", type=int, default=9101, help="Local reply bind port.")
-    parser.add_argument("--timeout", type=float, default=120.0, help="Seconds to wait for the bridge reply.")
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=0.0,
+        help="Seconds to wait for the bridge reply. Use 0 or a negative value to wait forever.",
+    )
     parser.add_argument("--no-wait", action="store_true", help="Send packet and exit without waiting for reply.")
     args = parser.parse_args()
 
@@ -140,7 +145,7 @@ def main():
         recv_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         recv_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         recv_sock.bind((args.reply_ip, args.reply_port))
-        recv_sock.settimeout(args.timeout)
+        recv_sock.settimeout(None if float(args.timeout) <= 0.0 else float(args.timeout))
 
     send_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
@@ -151,7 +156,8 @@ def main():
         if recv_sock is None:
             return
 
-        print(f"[mock-chassis] waiting reply on {args.reply_ip}:{args.reply_port} ...")
+        wait_text = "forever" if float(args.timeout) <= 0.0 else f"up to {float(args.timeout):.1f}s"
+        print(f"[mock-chassis] waiting reply on {args.reply_ip}:{args.reply_port} ({wait_text}) ...")
         data, addr = recv_sock.recvfrom(4096)
         reply_text = data.decode("utf-8", errors="replace")
         print(f"[mock-chassis] reply from {addr[0]}:{addr[1]}")
